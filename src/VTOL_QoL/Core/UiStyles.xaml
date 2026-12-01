@@ -1,0 +1,583 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ui="clr-namespace:VtolQol.Ui">
+
+    <!-- =================================================================
+         СТИЛИ WPF-ТЕМЫ VTOL QoL.
+         Здесь только «оболочка» штатных контролов: цвета и шрифты берутся
+         из статического класса UiTheme. Шрифты — по x:Static (они неизменны),
+         а КИСТИ — живым Binding к UiTheme.Theme (одиночка с INotifyPropertyChanged).
+
+         ПОЧЕМУ НЕ x:Static И НЕ DynamicResource ДЛЯ КИСТЕЙ: содержимое
+         ControlTemplate/DataTemplate WPF замораживает (шаблон создаётся один
+         раз и кэшируется), а замороженную кисть нельзя перекрасить — Color
+         бросает InvalidOperationException. Из-за этого смена палитры падала на
+         первом же общем цвете, и окна оставались в старой палитре. Значение,
+         полученное через Binding, движок привязки назначает сам, не замораживая,
+         а PropertyChanged от UiTheme.ApplyPalette перекрашивает всё сразу.
+
+         ВАЖНО: GlowButton/ThemeCheck/SeekBar рисуют себя сами в OnRender,
+         поэтому их шаблон ПУСТОЙ — иначе поверх нашей отрисовки проступил бы
+         стандартный вид WPF (светлая плашка и системная рамка).
+         ================================================================= -->
+
+    <!-- === шрифт по умолчанию для текста === -->
+    <Style TargetType="{x:Type TextBlock}">
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.UiFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+    </Style>
+
+    <!-- === кнопка темы (рисует себя сама) === -->
+    <Style TargetType="{x:Type ui:GlowButton}">
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.UiFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:GlowButton}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === чекбокс темы (рисует себя сам) === -->
+    <Style TargetType="{x:Type ui:ThemeCheck}">
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.UiFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="Height" Value="24" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:ThemeCheck}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === выбор палитры (рисует себя сам) === -->
+    <!-- Без пустого шаблона под собственной отрисовкой проступает стандартный
+         вид WPF-кнопки: пробой ui-probe был виден внутренний Border 360x34. -->
+    <Style TargetType="{x:Type ui:PaletteSelector}">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:PaletteSelector}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === выпадающий список темы (рисует себя сам) === -->
+    <Style TargetType="{x:Type ui:UiDropDown}">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:UiDropDown}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === многострочное поле (журнал/лог) === -->
+    <Style TargetType="{x:Type ui:UiTextArea}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:UiTextArea}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="7">
+                        <ScrollViewer x:Name="PART_ContentHost" Margin="8,6"
+                                      HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
+                                      VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === список в стиле темы (ListBox) === -->
+    <!-- Раньше это был системный ListBox с тёмным BackColor: рамка и подсветка
+         выбора оставались светлыми. Здесь рамка, фон и выбор — из палитры. -->
+    <Style TargetType="{x:Type ListBox}">
+        <Setter Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassLoBrush}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="BorderBrush" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.MonoFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ListBox}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="7">
+                        <ScrollViewer Padding="4">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ListBoxItem}">
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextDimBrush}" />
+        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ListBoxItem}">
+                    <Border x:Name="Row" Background="Transparent" CornerRadius="5"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentSoftBrush}" />
+                            <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === таблица в стиле темы (ListView + GridView) === -->
+    <Style TargetType="{x:Type ui:UiTable}">
+        <Setter Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BgDeepBrush}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="BorderBrush" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:UiTable}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="7">
+                        <!-- ВАЖНО: ScrollViewer обязан брать Style=GridViewScrollViewerStyleKey.
+                             Строка таблицы (GridViewRowPresenter) рисуется и без него, а
+                             ШАПКА КОЛОНОК — нет: GridViewHeaderRowPresenter живёт в шаблоне
+                             этого стиля (ScrollViewer → DockPanel → GridViewHeaderRowPresenter
+                             + ScrollContentPresenter). С обычным ScrollViewer шапки не было
+                             ВООБЩЕ (проверено экспериментом: 0 GridViewColumnHeader против 1
+                             с реальным текстом колонки). -->
+                        <ScrollViewer Padding="1"
+                                      Style="{DynamicResource {x:Static GridView.GridViewScrollViewerStyleKey}}">
+                            <ItemsPresenter />
+                        </ScrollViewer>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Заголовок колонки: тёмная плашка, подпись темы, без «белого хвоста». -->
+    <Style TargetType="{x:Type GridViewColumnHeader}">
+        <Setter Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassLoBrush}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextMuteBrush}" />
+        <Setter Property="Height" Value="26" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type GridViewColumnHeader}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                            BorderThickness="0,0,1,1">
+                        <ContentPresenter Margin="8,0,6,0" VerticalAlignment="Center"
+                                          HorizontalAlignment="Left"
+                                          RecognizesAccessKey="True" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Строка таблицы: чередование фона, акцентный выбор, тонкая линия снизу. -->
+    <Style TargetType="{x:Type ListViewItem}">
+        <!-- Подпись строки берётся у объекта-строки (ForeColor). Если у строки
+             его нет/он null, Foreground оставался незаданным и текст рисовался
+             системным почти-чёрным по тёмному фону — то есть невидимым. -->
+        <Setter Property="Foreground" Value="{Binding ForeColor, FallbackValue={x:Static ui:UiTheme.TextDimBrush}, TargetNullValue={x:Static ui:UiTheme.TextDimBrush}}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ListViewItem}">
+                    <Border x:Name="Row" Background="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BgDeepBrush}"
+                            BorderBrush="#28202020" BorderThickness="0,0,0,1">
+                        <GridViewRowPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                            <Setter TargetName="Row" Property="Background" Value="#28342020" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentSoftBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === полоса перемотки (рисует себя сама) === -->
+    <Style TargetType="{x:Type ui:SeekBar}">
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:SeekBar}" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === стеклянная карточка === -->
+    <Style TargetType="{x:Type ui:GlassCard}">
+        <Setter Property="Padding" Value="14" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:GlassCard}">
+                    <!-- Заливка, тень и обводка рисуются в OnRender карточки,
+                         ContentPresenter кладёт содержимое поверх. -->
+                    <ContentPresenter Margin="{TemplateBinding Padding}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === поле ввода темы === -->
+    <Style TargetType="{x:Type ui:UiTextBox}">
+        <Setter Property="Height" Value="30" />
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:UiTextBox}">
+                    <Grid>
+                        <Border x:Name="Frame"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="7" />
+                        <ScrollViewer x:Name="PART_ContentHost"
+                                      Margin="{TemplateBinding Padding}"
+                                      VerticalAlignment="Center"
+                                      HorizontalScrollBarVisibility="Hidden"
+                                      VerticalScrollBarVisibility="Hidden" />
+                        <TextBlock x:Name="PlaceholderText"
+                                   Text="{TemplateBinding Placeholder}"
+                                   Margin="{TemplateBinding Padding}"
+                                   VerticalAlignment="Center"
+                                   Foreground="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextMuteBrush}"
+                                   IsHitTestVisible="False"
+                                   Visibility="Collapsed" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Text" Value="">
+                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentBrush}" />
+                            <Setter TargetName="Frame" Property="BorderThickness" Value="1.4" />
+                        </Trigger>
+                        <!-- Подсказку не показываем, пока в поле есть фокус (как в GlassTextBox). -->
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="Text" Value="" />
+                                <Condition Property="IsKeyboardFocused" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Collapsed" />
+                        </MultiTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === шапка окна === -->
+    <!-- ВАЖНО: стиль именованный, а не неявный. Неявный стиль WPF ищет по ТОЧНОМУ
+         типу экземпляра, а окна проекта — наследники ChromeWindow (SettingsWindow,
+         DebriefWindow, ...), поэтому неявный стиль к ним не применялся вовсе:
+         окна оставались без шапки, кнопок «—/□/✕» и рамки. ChromeWindow
+         назначает этот стиль себе в конструкторе по ключу. -->
+    <Style x:Key="ChromeWindowStyle" TargetType="{x:Type ui:ChromeWindow}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:ChromeWindow}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                            BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="34" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Фон окна: у главного окна — сетка и HUD-рамка,
+                                 у диалогов — плоский, как было в WinForms-версии. -->
+                            <ui:UiBackdrop Grid.RowSpan="2" Mode="{TemplateBinding Backdrop}"
+                                           ShowHudFrame="{TemplateBinding ShowHudFrame}" />
+
+                            <!-- Полоса шапки. Перетаскивание и двойной клик на
+                                 разворот даёт WindowChrome (CaptionHeight=28). -->
+                            <Grid Grid.Row="0" Background="Transparent">
+                                <!-- Подложка шапки: тёмное стекло с убывающим
+                                     градиентом — отделяет заголовок от содержимого. -->
+                                <Rectangle Fill="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassHiBrush}" Opacity="0.9" />
+                                <!-- Акцентная полоса слева: визуальная «ручка» окна. -->
+                                <Rectangle Width="3" HorizontalAlignment="Left" Margin="0,7,0,7"
+                                           Fill="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentBrush}" />
+                                <TextBlock Text="{TemplateBinding Caption}"
+                                           FontFamily="{x:Static ui:UiTheme.UiFamily}"
+                                           FontSize="{x:Static ui:UiTheme.SubtitleSize}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="14,0,0,0" />
+                                <StackPanel Orientation="Horizontal"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center"
+                                            Margin="0,0,6,0"
+                                            WindowChrome.IsHitTestVisibleInChrome="True">
+                                    <ui:GlowButton x:Name="PART_Minimize" Kind="Ghost" VectorGlyph="Minimize"
+                                                   Width="32" Height="24" Margin="2,0" ToolTip="Свернуть" />
+                                    <ui:GlowButton x:Name="PART_Maximize" Kind="Ghost" VectorGlyph="Expand"
+                                                   Width="32" Height="24" Margin="2,0" ToolTip="Развернуть / восстановить" />
+                                    <ui:GlowButton x:Name="PART_Close" Kind="Ghost" VectorGlyph="Close"
+                                                   Width="32" Height="24" Margin="2,0" ToolTip="Закрыть" />
+                                </StackPanel>
+                                <Rectangle Height="1" VerticalAlignment="Bottom"
+                                           Fill="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}" Opacity="0.8" />
+                            </Grid>
+
+                            <!-- Содержимое окна -->
+                            <ContentPresenter Grid.Row="1" />
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- === полосы прокрутки === -->
+    <ControlTemplate x:Key="VScrollThumbTemplate" TargetType="{x:Type Thumb}">
+        <Border x:Name="ThumbBorder" Background="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderHiBrush}"
+                CornerRadius="4" Margin="2,2" Opacity="0.75" />
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ThumbBorder" Property="Opacity" Value="1" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <Style TargetType="{x:Type ScrollBar}">
+        <Setter Property="Width" Value="10" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ScrollBar}">
+                    <Grid Background="Transparent">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Template="{StaticResource VScrollThumbTemplate}" />
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" />
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="Orientation" Value="Horizontal">
+                <Setter Property="Width" Value="Auto" />
+                <Setter Property="Height" Value="10" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type ScrollBar}">
+                            <Grid Background="Transparent">
+                                <Track x:Name="PART_Track">
+                                    <Track.DecreaseRepeatButton>
+                                        <RepeatButton Command="ScrollBar.PageLeftCommand" Opacity="0" Focusable="False" />
+                                    </Track.DecreaseRepeatButton>
+                                    <Track.Thumb>
+                                        <Thumb Template="{StaticResource VScrollThumbTemplate}" />
+                                    </Track.Thumb>
+                                    <Track.IncreaseRepeatButton>
+                                        <RepeatButton Command="ScrollBar.PageRightCommand" Opacity="0" Focusable="False" />
+                                    </Track.IncreaseRepeatButton>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- === подсказки === -->
+    <Style TargetType="{x:Type ToolTip}">
+        <Setter Property="Background" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassLoBrush}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="BorderBrush" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.UiFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ToolTip}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="6"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+<!-- =================================================================
+         КОНТЕКСТНОЕ МЕНЮ В СТИЛЕ ТЕМЫ (кнопка «⋯» в «РАЗБОРЕ БОЯ»).
+         Стили ИМЕНОВАННЫЕ, а не неявные: контекстное меню есть ещё в менеджере
+         ливрей, а правка заказана только для окна разбора боя. Палитра та же,
+         что у карточек (GlassLo + AccentSoft на наведении): системное меню
+         было светлым и выбивалось из тёмного интерфейса.
+         ================================================================= -->
+
+    <Style x:Key="ThemedContextMenu" TargetType="{x:Type ContextMenu}">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.UiFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ContextMenu}">
+                    <!-- Тот же язык, что у стеклянных панелей: тёмная подложка,
+                         тонкая рамка и акцентная полоса слева. -->
+                    <Border Background="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassLoBrush}"
+                            BorderBrush="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            MinWidth="250">
+                        <Grid>
+                            <Rectangle Width="3" HorizontalAlignment="Left" Margin="0,9,0,9"
+                                       RadiusX="1.5" RadiusY="1.5"
+                                       Fill="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentBrush}" />
+                            <ScrollViewer Margin="8,5,5,5" VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter />
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Пункт меню: галочка слева (не сдвигает текст), стрелка подменю справа,
+         подсветка — акцентная плашка. Шаблон свой, иначе проступил бы системный
+         светлый вид. -->
+    <Style x:Key="ThemedMenuItem" TargetType="{x:Type MenuItem}">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="FontFamily" Value="{x:Static ui:UiTheme.UiFamily}" />
+        <Setter Property="FontSize" Value="{x:Static ui:UiTheme.UiSize}" />
+        <Setter Property="Foreground" Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextDimBrush}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type MenuItem}">
+                    <Grid>
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                                Margin="2,1" Padding="8,5">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                </Grid.ColumnDefinitions>
+                                <Path x:Name="Check" Grid.Column="0" Width="9" Height="7" Stretch="Fill"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      Data="M 0 3.5 L 3.2 6.8 L 9 0.6"
+                                      Stroke="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentBrush}"
+                                      StrokeThickness="1.8" Visibility="Collapsed" />
+                                <ContentPresenter Grid.Column="1" ContentSource="Header"
+                                                  RecognizesAccessKey="True" VerticalAlignment="Center" />
+                                <Path x:Name="Arrow" Grid.Column="2" Width="5" Height="8" Stretch="Fill"
+                                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                                      Data="M 0 0 L 5 4 L 0 8 Z"
+                                      Fill="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextMuteBrush}"
+                                      Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+                        <!-- Подменю: PlacementTarget — сам пункт, поэтому список
+                             раскрывается вправо от строки, как в системном меню. -->
+                        <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="2"
+                               PlacementTarget="{Binding ElementName=Bd}"
+                               IsOpen="{TemplateBinding IsSubmenuOpen}"
+                               AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                            <Border Background="{Binding Source={x:Static ui:UiTheme.Theme}, Path=GlassLoBrush}"
+                                    BorderBrush="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                                    BorderThickness="1" CornerRadius="8"
+                                    Margin="0,0,10,10" Padding="6,5,3,5"
+                                    MinWidth="230" MaxHeight="420">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ItemsPresenter />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background"
+                                    Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=AccentSoftBrush}" />
+                            <Setter Property="Foreground"
+                                    Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Check" Property="Visibility" Value="Visible" />
+                            <Setter Property="Foreground"
+                                    Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextBrush}" />
+                        </Trigger>
+                        <Trigger Property="Role" Value="SubmenuHeader">
+                            <Setter TargetName="Arrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground"
+                                    Value="{Binding Source={x:Static ui:UiTheme.Theme}, Path=TextMuteBrush}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Разделитель: тонкая линия с отступами, а не системная светлая полоса. -->
+    <Style x:Key="ThemedMenuSeparator" TargetType="{x:Type Separator}">
+        <Setter Property="OverridesDefaultStyle" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type Separator}">
+                    <Rectangle Height="1" Margin="14,5,14,5"
+                               Fill="{Binding Source={x:Static ui:UiTheme.Theme}, Path=BorderBrush}"
+                               Opacity="0.75" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+</ResourceDictionary>

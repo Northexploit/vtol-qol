@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -10,10 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 
 public static class LiveryParser
@@ -59,23 +56,29 @@ public static class LiveryParser
 
     public static void LoadUserAircraftMap()
     {
-        userAircraftMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Наполняем локальную копию и публикуем в поле ЦЕЛИКОМ. С фоновым сканом
+        // целостности (LiveryIntegrity.Scan) разбор папок идёт параллельно с
+        // UI-потоком, а читатель не должен увидеть полузаполненный словарь.
+        Dictionary<string, string> loaded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string p = GetMapFilePath();
-        if (!File.Exists(p)) return;
-        try
+        if (File.Exists(p))
         {
-            foreach (string line in File.ReadAllLines(p, Encoding.UTF8))
+            try
             {
-                int idx = line.IndexOf('=');
-                if (idx > 0)
+                foreach (string line in File.ReadAllLines(p, Encoding.UTF8))
                 {
-                    string k = line.Substring(0, idx).Trim();
-                    string v = line.Substring(idx + 1).Trim();
-                    if (k.Length > 0 && v.Length > 0) userAircraftMap[k] = v;
+                    int idx = line.IndexOf('=');
+                    if (idx > 0)
+                    {
+                        string k = line.Substring(0, idx).Trim();
+                        string v = line.Substring(idx + 1).Trim();
+                        if (k.Length > 0 && v.Length > 0) loaded[k] = v;
+                    }
                 }
             }
+            catch { }
         }
-        catch { }
+        userAircraftMap = loaded;
     }
 
     public static void SaveUserAircraftMapping(string folderPath, string aircraft)
@@ -83,11 +86,17 @@ public static class LiveryParser
         if (userAircraftMap == null) LoadUserAircraftMap();
         string key = Path.GetFileName(folderPath);
         if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(aircraft) || aircraft == "Не определен") return;
-        userAircraftMap[key] = aircraft;
+        // Копия вместо правки на месте: словарь читает фоновый скан целостности,
+        // и изменение уже опубликованного словаря ломало бы эти чтения. Словарь
+        // крошечный (папка = борт), копия дешевле блокировки.
+        Dictionary<string, string> next = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (KeyValuePair<string, string> kv in userAircraftMap) next[kv.Key] = kv.Value;
+        next[key] = aircraft;
+        userAircraftMap = next;
         try
         {
             List<string> lines = new List<string>();
-            foreach (KeyValuePair<string, string> kv in userAircraftMap)
+            foreach (KeyValuePair<string, string> kv in next)
                 lines.Add(kv.Key + "=" + kv.Value);
             File.WriteAllLines(GetMapFilePath(), lines.ToArray(), Encoding.UTF8);
         }
@@ -145,7 +154,11 @@ public static class LiveryParser
         // 2. Проверяем кэш тегов Steam (appworkshop_667970.acf)
         try
         {
-            string wsRoot = Path.GetFullPath(Path.Combine(folder, @"..\.."));
+            // folder = ...\steamapps\workshop\content\667970\<id>, поэтому поднимаемся
+            // на ТРИ уровня до ...\steamapps\workshop, где и лежит манифест. Раньше
+            // стояло "..\.." (папка content) — файл не находился никогда, и борт
+            // воркшоп-ливреи оставался «Не определен».
+            string wsRoot = Path.GetFullPath(Path.Combine(folder, @"..\..\.."));
             string acfPath = Path.Combine(wsRoot, "appworkshop_667970.acf");
             if (acfTagsCache == null && File.Exists(acfPath))
             {
@@ -177,6 +190,30 @@ public static class LiveryParser
         catch { }
 
         return null;
+    }
+
+    // Добавляет найденные файлы конфига в список, пропуская уже добавленные:
+    // корневые файлы попадают в обход AllDirectories повторно, а разбирать их
+    // дважды незачем. Ошибки ФС гасим здесь, чтобы кривая подпапка не отменяла
+    // разбор всей ливреи.
+    // Список сортируется: Directory.GetFiles порядок не гарантирует, и от него
+    // зависело имя ливреи (см. вызов выше) — сортировка делает результат
+    // повторяемым от запуска к запуску.
+    private static void AddCfgFiles(List<string> target, string folder, string pattern, SearchOption option)
+    {
+        try
+        {
+            List<string> found = new List<string>(Directory.GetFiles(folder, pattern, option));
+            found.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string f in found)
+            {
+                bool known = false;
+                foreach (string t in target)
+                    if (string.Equals(t, f, StringComparison.OrdinalIgnoreCase)) { known = true; break; }
+                if (!known) target.Add(f);
+            }
+        }
+        catch { }
     }
 
     public static LiveryEntry ParseFolder(string folder, string source)
@@ -219,10 +256,18 @@ public static class LiveryParser
             }
 
             // 3. Данные из конфига ливреи (.cfg / .vtl / .vtlb)
+            // Порядок важен: имя ливреи берётся из ПЕРВОГО .vtlb, а рекурсивное
+            // перечисление порядка не гарантирует — у ливреи с вариантами
+            // (Winter.vtlb и Winter_night.vtlb в подпапке) название в списке
+            // «прыгало» от запуска к запуску. Поэтому файлы в корне папки идут
+            // первыми, и только потом — рекурсивный обход.
             List<string> allCfg = new List<string>();
-            allCfg.AddRange(Directory.GetFiles(folder, "*.cfg", SearchOption.AllDirectories));
-            allCfg.AddRange(Directory.GetFiles(folder, "*.vtl", SearchOption.AllDirectories));
-            allCfg.AddRange(Directory.GetFiles(folder, "*.vtlb", SearchOption.AllDirectories));
+            AddCfgFiles(allCfg, folder, "*.vtlb", SearchOption.TopDirectoryOnly);
+            AddCfgFiles(allCfg, folder, "*.cfg", SearchOption.TopDirectoryOnly);
+            AddCfgFiles(allCfg, folder, "*.vtl", SearchOption.TopDirectoryOnly);
+            AddCfgFiles(allCfg, folder, "*.vtlb", SearchOption.AllDirectories);
+            AddCfgFiles(allCfg, folder, "*.cfg", SearchOption.AllDirectories);
+            AddCfgFiles(allCfg, folder, "*.vtl", SearchOption.AllDirectories);
 
             foreach (string cfgFile in allCfg)
             {
@@ -377,11 +422,34 @@ public static class LiveryParser
 
     public static bool InstallZip(string zipPath, string targetLiveriesDir)
     {
+        string installedFolder;
+        return InstallZip(zipPath, targetLiveriesDir, out installedFolder);
+    }
+
+    // Установка .zip. Раньше при совпадении имени папка удалялась молча
+    // (Directory.Delete(dest, true)) — ручная правка конфига или старая версия
+    // ливреи терялись без вопроса. Теперь ничего не удаляем: если папка с таким
+    // именем уже есть и не пуста, распаковываем рядом в «имя_2», «имя_3»…
+    // Фактическая папка возвращается через installedFolder, чтобы окно сказало правду.
+    public static bool InstallZip(string zipPath, string targetLiveriesDir, out string installedFolder)
+    {
+        installedFolder = null;
         try
         {
             string name = Path.GetFileNameWithoutExtension(zipPath);
+            if (string.IsNullOrEmpty(name)) name = "livery";
+
+            Directory.CreateDirectory(targetLiveriesDir);
             string dest = Path.Combine(targetLiveriesDir, name);
-            if (Directory.Exists(dest)) Directory.Delete(dest, true);
+            int suffix = 1;
+            while (Directory.Exists(dest) && Directory.GetFileSystemEntries(dest).Length > 0)
+            {
+                suffix++;
+                if (suffix > 99) return false; // не плодим бесконечные копии
+                dest = Path.Combine(targetLiveriesDir, name + "_" + suffix);
+            }
+            if (suffix > 1)
+                AppLogger.Log("LIVERY", "Папка \"" + name + "\" уже есть — архив распакован в \"" + Path.GetFileName(dest) + "\"");
             Directory.CreateDirectory(dest);
 
             string fullDestRoot = Path.GetFullPath(dest);
@@ -405,6 +473,7 @@ public static class LiveryParser
                         entryStream.CopyTo(outFs);
                 }
             }
+            installedFolder = dest;
             return true;
         }
         catch (Exception ex)

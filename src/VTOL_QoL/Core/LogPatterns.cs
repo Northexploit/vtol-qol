@@ -10,10 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 
 // =========================================================================
@@ -37,7 +34,11 @@ public class LogPatterns
     // Версия формата шаблонов. Если в файле версии нет/она старее — файл перезаписывается
     // актуальными дефолтами (со бэкапом), иначе старая копия с нерабочими шаблонами
     // (${NICK}$ и "was killed by") молча ломает распознавание смертей/киллов.
-    public const int PatternsVersion = 2;
+    // Version=3: из дефолта убраны секции [Kill] и [Callsign] — они парсились, но ни
+    // один потребитель их не читал (сбития распознаются жёсткими регэкспами в GameTracker,
+    // позывной берётся из строки слота). Файл при этом обещал настройку, которая ни на что
+    // не влияла; при подъёме версии он перезаписывается, старая копия уходит в «.old».
+    public const int PatternsVersion = 3;
 
     public void LoadOrCreateDefault()
     {
@@ -76,7 +77,10 @@ public class LogPatterns
 
         try { Parse(File.ReadAllLines(filePath, Encoding.UTF8)); }
         catch { ParseDefaultFallback(); }
-        if (EjectTemplates.Count == 0 || KillTemplates.Count == 0) ParseDefaultFallback();
+        // Проверяем только рабочие секции. Раньше условие включало KillTemplates, и файл
+        // без [Kill] вызывал повторный разбор ДЕФОЛТОВ поверх пользовательского файла —
+        // в том числе затирал свои же шаблоны [Eject] (Parse теперь очищает коллекции).
+        if (EjectTemplates.Count == 0) ParseDefaultFallback();
     }
 
     private void ParseDefaultFallback()
@@ -89,7 +93,10 @@ public class LogPatterns
         StringBuilder sb = new StringBuilder();
         sb.AppendLine("; Паттерны распознавания строк Player.log. Можно редактировать вручную.");
         sb.AppendLine("; Используйте {NICK} как заполнитель позывного пилота.");
-        sb.AppendLine("; Version=2");
+        sb.AppendLine("; Рабочие секции: [Aircraft:<борт>], [Eject], [Diagnostics].");
+        sb.AppendLine("; Секции [Kill] и [Callsign] убраны: сбития и позывной определяются");
+        sb.AppendLine("; автоматически по строкам лога, шаблоны этих секций ни на что не влияли.");
+        sb.AppendLine("; Version=3");
         sb.AppendLine("[Aircraft:FA-26B]");
         sb.AppendLine("Pattern=FA-26B|FA26B|F/A-26B|F/A26B");
         sb.AppendLine("[Aircraft:F-45A]");
@@ -102,13 +109,6 @@ public class LogPatterns
         sb.AppendLine("Pattern=T-55|T55");
         sb.AppendLine("[Aircraft:EF-24G]");
         sb.AppendLine("Pattern=EF-24G|EF24G");
-        sb.AppendLine("[Callsign]");
-        sb.AppendLine("Pattern1=((?:Alpha|Bravo|Charlie|Delta|Echo|Foxtrot|Golf|Hotel|India|Juliet|Kilo|Lima|Mike|November|Oscar|Papa|Quebec|Romeo|Sierra|Tango|Uniform|Victor|Whiskey|X-?ray|Yankee|Zulu)\\s+\\d+-\\d+)");
-        sb.AppendLine("[Kill]");
-        // Игра пишет: "FlightLogger: shutze killed Z20x2 Anti-Air Artillery with AGM-65."
-        sb.AppendLine(@"Pattern1=(?:^|\s){NICK} killed\s+");
-        // Старый формат (на случай смены): "X was killed by shutze"
-        sb.AppendLine(@"Pattern2=was killed by {NICK}");
         sb.AppendLine("[Eject]");
         // Игра пишет: "FlightLogger: F/A-26B (shutze) was killed." и "... (shutze) ejected"
         sb.AppendLine(@"Pattern1=\({NICK}\)\s+ejected");
@@ -126,6 +126,15 @@ public class LogPatterns
 
     private void Parse(string[] lines)
     {
+        // Разбор всегда начинается с чистого листа. Раньше коллекции только дополнялись,
+        // и повторный разбор (ParseDefaultFallback после неполного ini) дублировал
+        // шаблоны — каждый лишний раз по файлу лога.
+        Aircraft.Clear();
+        CallsignPatterns.Clear();
+        KillTemplates.Clear();
+        EjectTemplates.Clear();
+        DiagnosticKeywords.Clear();
+
         string section = "";
         foreach (string raw in lines)
         {
@@ -147,6 +156,9 @@ public class LogPatterns
                 if (!Aircraft.TryGetValue(plane, out list)) { list = new List<string>(); Aircraft[plane] = list; }
                 list.AddRange(alts);
             }
+            // Секции ниже — наследие старых версий ini: они разбираются, чтобы чужой
+            // файл не считался битым, но потребителей у этих коллекций нет (в дефолтном
+            // файле секций больше нет, см. PatternsVersion=3).
             else if (section == "Callsign") CallsignPatterns.Add(val);
             else if (section == "Kill") KillTemplates.Add(NormalizeTemplate(val));
             else if (section == "Eject") EjectTemplates.Add(NormalizeTemplate(val));

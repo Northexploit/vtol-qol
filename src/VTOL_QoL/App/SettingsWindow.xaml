@@ -1,0 +1,88 @@
+﻿<ui:ChromeWindow x:Class="VtolQol.Ui.SettingsWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="ОПЦИИ"
+                 Caption="ОПЦИИ"
+                 Width="640" Height="620"
+                 MinWidth="560" MinHeight="580"
+                 ShowMaximize="False"
+                 WindowStartupLocation="CenterOwner"
+                 FontFamily="{x:Static ui:UiTheme.UiFamily}">
+
+    <!-- ПОРТРЕТ SettingsDialogForm, но с настоящей иерархией: две карточки
+         с заголовками (акцентная полоса + линия), модули в две колонки,
+         подписи под заголовками. Раньше всё было одной простынёй текста —
+         отсюда и ощущение «бедно». -->
+    <Grid Margin="12,8,12,12">
+        <!-- Карточки по содержимому, пустое место — отдельной строкой: иначе
+             «МОДУЛИ» растягивались до низа и внутри оставалась пустота. -->
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="58" />
+        </Grid.RowDefinitions>
+
+        <!-- === ВНЕШНИЙ ВИД === -->
+        <ui:GlassCard Grid.Row="0" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="ВНЕШНИЙ ВИД">
+            <StackPanel>
+                <TextBlock Text="Палитра интерфейса"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}"
+                           Margin="0,0,0,8" />
+                <ui:PaletteSelector x:Name="PalettePick" Width="360" HorizontalAlignment="Left" />
+                <TextBlock Text="Изменения применяются сразу и сохраняются в settings.ini"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextMuteBrush}"
+                           Margin="0,10,0,0" />
+            </StackPanel>
+        </ui:GlassCard>
+
+        <!-- === МОДУЛИ === -->
+        <ui:GlassCard Grid.Row="1" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="МОДУЛИ">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <ui:ThemeCheck x:Name="chkShuffle" Grid.Row="0" Grid.Column="0"
+                               Content="Умный шаффл музыки" Margin="0,0,0,8" />
+                <ui:ThemeCheck x:Name="chkLoudNorm" Grid.Row="0" Grid.Column="2"
+                               Content="Выравнивание громкости" Margin="0,0,0,8" />
+                <ui:ThemeCheck x:Name="chkDiscord" Grid.Row="1" Grid.Column="0"
+                               Content="Discord Rich Presence" Margin="0,0,0,8" />
+                <ui:ThemeCheck x:Name="chkDucking" Grid.Row="1" Grid.Column="2"
+                               Content="Приглушение радио при речи" Margin="0,0,0,8" />
+                <ui:ThemeCheck x:Name="chkAudioSwitch" Grid.Row="2" Grid.Column="0"
+                               Content="Аудио на VR-шлем" Margin="0,0,0,8" />
+                <ui:ThemeCheck x:Name="chkDiagnostics" Grid.Row="2" Grid.Column="2"
+                               Content="Диагностика Player.log" Margin="0,0,0,8" />
+                <ui:ThemeCheck x:Name="chkKillSound" Grid.Row="3" Grid.Column="0"
+                               Content="Озвучка серий сбитий" Margin="0,0,0,0" />
+            </Grid>
+        </ui:GlassCard>
+
+        <!-- === КНОПКИ === -->
+        <ui:GlassCard Grid.Row="3" Padding="12,13">
+            <Grid>
+                <ui:GlowButton x:Name="btnBackup" Content="Бэкап сохранений" Kind="Ghost"
+                               HorizontalAlignment="Left" Width="200" Height="32" Margin="12,0,0,0" />
+                <ui:GlowButton x:Name="btnClose" Content="Готово" Kind="Glow"
+                               HorizontalAlignment="Right" Width="130" Height="32" Margin="0,0,12,0" />
+            </Grid>
+        </ui:GlassCard>
+    </Grid>
+</ui:ChromeWindow>

@@ -2,58 +2,52 @@
 setlocal
 cd /d "%~dp0."
 
-set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
-set WPF=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF
-set PROJ=src\VTOL_QoL
-set ASSETS=%PROJ%\Assets
+rem ==========================================================================
+rem Canonical build of VTOL QoL.
+rem Was a single csc.exe call. WPF XAML needs the markup compiler
+rem (PresentationBuildTasks), so the project is built by MSBuild now.
+rem Contract kept: prints BUILD_OK / BUILD_FAILED, puts the exe into the repo
+rem root and copies it to the working copy (..\VTOL QoL).
+rem Keep this file ASCII only and CRLF: cmd.exe reads batch files in the OEM
+rem code page, so UTF-8 Cyrillic comments break parsing (already happened).
+rem ==========================================================================
 
-if not exist "%PROJ%\VTOL_QoL.csproj" (
-  echo PROJECT_NOT_FOUND: %PROJ%\VTOL_QoL.csproj
+set PROJ=src\VTOL_QoL\VTOL_QoL.csproj
+rem NOTE: do not name this variable OUTDIR: MSBuild maps environment variables
+rem onto properties case-insensitively, so OUTDIR would override OutDir and the
+rem relative path would be resolved twice (src\VTOL_QoL\src\VTOL_QoL\bin\...).
+set BINOUT=src\VTOL_QoL\bin\Release\net48
+set DOTNET=dotnet
+where dotnet >nul 2>nul
+if errorlevel 1 set DOTNET="C:\Program Files\dotnet\dotnet.exe"
+
+if not exist "%PROJ%" (
+  echo PROJECT_NOT_FOUND: %PROJ%
   exit /b 1
 )
 
-rem icon.ico нужен рядом с exe (MainForm ищет BaseDirectory\icon.ico)
-copy /Y "%PROJ%\icon.ico" . >nul
+rem icon.ico must sit next to the exe (the program looks for BaseDirectory\icon.ico)
+copy /Y "src\VTOL_QoL\icon.ico" . >nul
 
-%CSC% /nologo /utf8output /target:winexe /win32icon:%PROJ%\icon.ico /out:VTOL_QoL.exe ^
-  /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
-  /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
-  /r:System.Management.dll /r:System.Net.Http.dll /r:System.Runtime.Serialization.dll ^
-  /r:System.Xaml.dll ^
-  /r:%WPF%\PresentationCore.dll /r:%WPF%\PresentationFramework.dll ^
-  /r:%WPF%\WindowsBase.dll /r:%WPF%\WindowsFormsIntegration.dll ^
-  /resource:%PROJ%\icon.ico,icon.ico ^
-  /resource:%ASSETS%\Tools\ffmpeg.exe,ffmpeg.exe ^
-  /resource:%ASSETS%\Tools\yt-dlp.exe,yt-dlp.exe ^
-  /resource:%ASSETS%\Meshes\FA-26B.fbx,FA-26B.fbx ^
-  /resource:%ASSETS%\Meshes\F-45A.fbx,F-45A.fbx ^
-  /resource:%ASSETS%\Meshes\AV-42C.fbx,AV-42C.fbx ^
-  /resource:%ASSETS%\Meshes\AH-94.fbx,AH-94.fbx ^
-  /resource:%ASSETS%\Meshes\T-55.fbx,T-55.fbx ^
-  /resource:%ASSETS%\Meshes\EF-24G.fbx,EF-24G.fbx ^
-  /resource:%ASSETS%\Sounds\1_kill.mp3,1_kill.mp3 ^
-  /resource:%ASSETS%\Sounds\2_doublekill.mp3,2_doublekill.mp3 ^
-  /resource:%ASSETS%\Sounds\3_triplekill.mp3,3_triplekill.mp3 ^
-  /resource:%ASSETS%\Sounds\4_megakill.mp3,4_megakill.mp3 ^
-  /resource:%ASSETS%\Sounds\5_ultrakill.mp3,5_ultrakill.mp3 ^
-  /resource:%ASSETS%\Sounds\6_monsterkill.mp3,6_monsterkill.mp3 ^
-  /resource:%ASSETS%\Sounds\7_ludicrouskill.mp3,7_ludicrouskill.mp3 ^
-  /resource:%ASSETS%\Sounds\8_holyshit.mp3,8_holyshit.mp3 ^
-  /resource:%ASSETS%\Sounds\JAMMER_ON.mp3,JAMMER_ON.mp3 ^
-  /resource:%ASSETS%\Sounds\JAMMER_CONTINUOUS.mp3,JAMMER_CONTINUOUS.mp3 ^
-  %PROJ%\Core\*.cs %PROJ%\Audio\*.cs %PROJ%\Workshop\*.cs ^
-  %PROJ%\Viewer\*.cs %PROJ%\App\*.cs %PROJ%\Debrief\*.cs
+%DOTNET% build "%PROJ%" -c Release -v:m -nologo
 
 if errorlevel 1 (
   echo BUILD_FAILED
   exit /b 1
 )
+
+if not exist "%BINOUT%\VTOL_QoL.exe" (
+  echo BUILD_FAILED: exe not found in %BINOUT%
+  exit /b 1
+)
+
+copy /Y "%BINOUT%\VTOL_QoL.exe" . >nul
 echo BUILD_OK
 
-rem Готовая программа не должна запускаться из папки агента/песочницы:
-rem оттуда Windows даёт процессу урезанный токен, и Steam, запущенный из неё,
-rem падает с ошибкой «Путь к разделу Steam в реестре недоступен для записи».
-rem Поэтому кладём рабочую копию рядом на Рабочий стол — оттуда всё в порядке.
+rem The ready program must not be run from the agent/sandbox folder: Windows
+rem gives such a process a restricted token there and Steam started from it
+rem fails with "Path to Steam registry section is not writable". The working
+rem copy lives next to the Desktop, where everything is fine.
 set RUN=..\VTOL QoL
 if not exist "%RUN%" mkdir "%RUN%"
 copy /Y "VTOL_QoL.exe" "%RUN%\VTOL_QoL.exe" >nul

@@ -14,6 +14,12 @@ public class DebriefEntity
 {
     public string Id;
     public string Name;
+    // Имя для показа: то же Name, но у наземной техники — с порядковым номером
+    // («SAM Battery #2»), когда одинаковых единиц несколько. Внутренние сравнения
+    // (лучи РЛС, события из лога, сопоставление актёров) работают по Name:
+    // иначе записи, где цель названа просто «SAM Battery», перестали бы находить
+    // сущность. Показ — единственное место, где номер нужен.
+    public string DisplayName;
     public string Pilot;
     public string RawSource;
     public string Type;       // "Air", "Missile", "Ground", "Sea", "Base" (совместимый тип для карты)
@@ -24,9 +30,31 @@ public class DebriefEntity
     // Сырой код типа из файла реплея (ReplayEntity.entityType) — для диагностики стороны.
     // -1 = неизвестно (не нативный .vtr).
     public int NativeType = -1;
+    // Каталожный id юнита из TrackMetadata.identity (8=AIM-120, 12=AIM-9, 97=F/A-26B,
+    // 98=F-45A, 156=T-55 ...). Точная классификация без эвристик по имени. -1 = неизвестно.
+    public int Identity = -1;
     public double FirstTime = double.MaxValue;
     public double LastTime = double.MinValue;
     public List<DebriefSample> Track = new List<DebriefSample>();
+
+    // Показное имя с запаской на случай, где его забыли вычислить.
+    public string GetDisplayName()
+    {
+        if (!string.IsNullOrEmpty(DisplayName)) return DisplayName;
+        return string.IsNullOrEmpty(Name) ? (Id ?? "") : Name;
+    }
+
+    // Ближайший доступный отсчёт. Нужен там, где текущее время лежит вне трека борта
+    // (например, в начале вылета борт ещё не появился): иначе HUD остаётся с прошлой строкой.
+    public DebriefSample GetNearestState(double t, out bool clamped)
+    {
+        clamped = false;
+        if (Track.Count == 0) return null;
+        DebriefSample st = GetStateAt(t);
+        if (st != null) return st;
+        clamped = true;
+        return (t <= Track[0].Time) ? Track[0] : Track[Track.Count - 1];
+    }
 
     public DebriefSample GetStateAt(double t)
     {

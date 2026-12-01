@@ -10,10 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 
 public static class WorkshopBrowser
@@ -23,9 +20,15 @@ public static class WorkshopBrowser
         try { System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072; } catch { }
     }
 
+    // Текст последней ошибки обращения к Steam ("" — ошибки не было). Раньше сбой
+    // GetPublishedFileDetails возвращал пустой список, и окно писало «Найдено … 0»,
+    // то есть ошибка API выглядела как «на этой странице ничего нет».
+    public static string LastSearchError = "";
+
     public static List<WorkshopCatalogItem> SearchLiveries(string query, string aircraftTag, int page)
     {
         EnableTls12();
+        LastSearchError = "";
         List<WorkshopCatalogItem> list = new List<WorkshopCatalogItem>();
 
         string qTrim = !string.IsNullOrEmpty(query) ? query.Trim() : "";
@@ -35,7 +38,9 @@ public static class WorkshopBrowser
         if (mDirectId.Success)
         {
             string directId = mDirectId.Groups["val"].Value;
-            List<WorkshopCatalogItem> singleList = FetchDetailsBatch(new List<string> { directId }, aircraftTag);
+            string fetchError;
+            List<WorkshopCatalogItem> singleList = FetchDetailsBatch(new List<string> { directId }, aircraftTag, out fetchError);
+            if (!string.IsNullOrEmpty(fetchError)) LastSearchError = fetchError;
             if (singleList.Count > 0) return singleList;
             WorkshopCatalogItem single = FetchSingleWorkshopItem(directId, aircraftTag);
             if (single != null) list.Add(single);
@@ -81,7 +86,16 @@ public static class WorkshopBrowser
         AppLogger.Log("WORKSHOP", "Найдено уникальных ID на странице: " + ids.Count);
         if (ids.Count == 0) return list;
 
-        List<WorkshopCatalogItem> rawList = FetchDetailsBatch(ids, "Не определен");
+        string batchError;
+        List<WorkshopCatalogItem> rawList = FetchDetailsBatch(ids, "Не определен", out batchError);
+        if (!string.IsNullOrEmpty(batchError))
+        {
+            // Пробрасываем признак сбоя наружу: окно по LastSearchError отличит
+            // «Steam не ответил» от «на странице действительно ноль ливрей».
+            LastSearchError = batchError;
+            AppLogger.Log("WORKSHOP", batchError);
+            return list;
+        }
         if (string.IsNullOrEmpty(aircraftTag) || aircraftTag == "Все самолеты" || aircraftTag == "Не определен")
             return rawList;
 
@@ -110,8 +124,9 @@ public static class WorkshopBrowser
     }
 
 
-    private static List<WorkshopCatalogItem> FetchDetailsBatch(List<string> ids, string defaultAircraftTag)
+    private static List<WorkshopCatalogItem> FetchDetailsBatch(List<string> ids, string defaultAircraftTag, out string error)
     {
+        error = null;
         List<WorkshopCatalogItem> result = new List<WorkshopCatalogItem>();
         try
         {
@@ -187,6 +202,7 @@ public static class WorkshopBrowser
         catch (Exception ex)
         {
             AppLogger.Error("WORKSHOP", "FetchDetailsBatch", ex);
+            error = "Steam не отдал метаданные ливрей: " + ex.Message;
         }
         return result;
     }
@@ -275,13 +291,23 @@ public static class WorkshopBrowser
         catch { }
         finally
         {
-            if (hMod != IntPtr.Zero)
-            {
-                try { FreeLibrary(hMod); } catch { }
-            }
-            Environment.SetEnvironmentVariable("SteamAppId", null);
-            Environment.SetEnvironmentVariable("SteamGameId", null);
+            ReleaseSteamModule(hMod);
         }
+    }
+
+    // Освобождение модуля БЕЗ SteamAPI_Shutdown: Shutdown допустим только после
+    // успешного Init, иначе Steamworks остаётся в неопределённом состоянии.
+    // Раньше пути «SteamAPI_Init не найден / вернул false / нет экспорта UGC»
+    // возвращали IntPtr.Zero, оставляя steam_api64.dll загруженной в процесс
+    // навсегда (утечка хендла и «залипший» SteamAppId в окружении).
+    private static void ReleaseSteamModule(IntPtr hMod)
+    {
+        if (hMod != IntPtr.Zero)
+        {
+            try { FreeLibrary(hMod); } catch { }
+        }
+        Environment.SetEnvironmentVariable("SteamAppId", null);
+        Environment.SetEnvironmentVariable("SteamGameId", null);
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -341,6 +367,7 @@ public static class WorkshopBrowser
         if (fnInit == null)
         {
             AppLogger.Log("WORKSHOP", "Steam API: не найдена функция SteamAPI_Init");
+            ReleaseSteamModule(hMod);
             return IntPtr.Zero;
         }
 
@@ -362,6 +389,7 @@ public static class WorkshopBrowser
         if (!initOk)
         {
             AppLogger.Log("WORKSHOP", "Steam API: SteamAPI_Init вернул false (Steam запущен? аккаунт залогинен?)");
+            ReleaseSteamModule(hMod);
             return IntPtr.Zero;
         }
 
@@ -382,6 +410,10 @@ public static class WorkshopBrowser
                 }
             }
         }
+        // Init прошёл, но интерфейс UGC не найден — корректно закрываем Steamworks,
+        // иначе модуль остаётся загруженным и отписка/скачивание ломаются до перезапуска.
+        AppLogger.Log("WORKSHOP", "Steam API: ни один экспорт SteamUGC не дал интерфейс");
+        ShutdownSteamApi(hMod);
         return IntPtr.Zero;
     }
 
@@ -546,17 +578,42 @@ public static class WorkshopBrowser
         }
     }
 
-    public static void UnsubscribeAndDeleteWorkshop(string folderPath, string gameRoot)
+    // Отписаться от Workshop и удалить папку с диска.
+    // Возвращает true, только если ливрея действительно удалена И подписка снята
+    // (для не-воркшопных папок отписка не нужна). Раньше метод был void и молча
+    // игнорировал неудачу TryNativeSteamUnsubscribe: окно рапортовало «удалено»,
+    // папка исчезала, а Steam тут же скачивал ливрею заново.
+    public static bool UnsubscribeAndDeleteWorkshop(string folderPath, string gameRoot)
+    {
+        bool unsubscribed;
+        return UnsubscribeAndDeleteWorkshop(folderPath, gameRoot, out unsubscribed);
+    }
+
+    // Перегрузка для окна: unsubscribed отдельно говорит, снята ли подписка,
+    // чтобы UI мог написать «папка удалена, но отписка не удалась — закройте VTOL VR».
+    public static bool UnsubscribeAndDeleteWorkshop(string folderPath, string gameRoot, out bool unsubscribed)
     {
         string itemId = Path.GetFileName(folderPath);
         AppLogger.Log("WORKSHOP", "Удаление Workshop-ливреи ID=" + itemId);
 
+        unsubscribed = false;
         ulong fileIdNum;
-        if (IntPtr.Size == 8 && ulong.TryParse(itemId, out fileIdNum) && !string.IsNullOrEmpty(gameRoot))
-            TryNativeSteamUnsubscribe(gameRoot, fileIdNum);
+        bool workshopItem = ulong.TryParse(itemId, out fileIdNum) && !string.IsNullOrEmpty(gameRoot);
+        if (workshopItem)
+        {
+            // Исключение «Закрой VTOL VR» пробрасывать наружу не нужно: папку всё
+            // равно удаляем, а вызывающая сторона различает результат по флагу.
+            try { unsubscribed = TryNativeSteamUnsubscribe(gameRoot, fileIdNum); }
+            catch (Exception ex) { AppLogger.Error("WORKSHOP", "Отписка " + itemId, ex); }
+            if (!unsubscribed)
+                AppLogger.Log("WORKSHOP", "Отписка от Workshop НЕ удалась для " + itemId + " (Steam закрыт / нет аккаунта / запущен VTOL VR)");
+        }
 
+        // Ошибку удаления не глотаем: окно показывает её в своём catch.
         if (Directory.Exists(folderPath))
             Directory.Delete(folderPath, true);
+
+        return !workshopItem || unsubscribed;
     }
 
 

@@ -10,10 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 
 // =========================================================================
@@ -63,6 +60,7 @@ public class GameTracker
     private string originalPlaybackId = null;
     private string originalCaptureId = null;
     private bool switchedAudio = false;
+    private int loopErrorCount = 0;
     private string lastFiredPlayerMissile = "";
     private Dictionary<string, string> targetIdToMissile = new Dictionary<string, string>();
     private string activeReplayFile = null;
@@ -109,9 +107,58 @@ public class GameTracker
     {
         if (running) return;
         running = true;
-        patterns = new LogPatterns();
-        patterns.LoadOrCreateDefault();
-        ThreadPool.QueueUserWorkItem(delegate { Run(); });
+        try
+        {
+            patterns = new LogPatterns();
+            patterns.LoadOrCreateDefault();
+
+            // Выход из процесса идёт мимо основного цикла: закрытие окна делает
+            // Environment.Exit(0), а режим --shuffle возвращает true из Main.
+            // Фоновый поток при этом убивается вместе с процессом, и аудио остаётся
+            // в VR-режиме (наушники + приглушение VTOLVR на 0.25) до перезапуска.
+            // Поэтому восстановление вешаем ещё и на завершение процесса.
+            try { AppDomain.CurrentDomain.ProcessExit += OnProcessExit; } catch { }
+
+            // Отдельный фоновый поток, а не пул: цикл живёт всё время работы программы
+            // и не должен занимать поток ThreadPool (иначе работа пула голодает).
+            Thread t = new Thread(Run);
+            t.IsBackground = true;
+            t.Name = "VTOL_QoL_GameTracker";
+            t.Start();
+        }
+        catch (Exception ex)
+        {
+            // Раньше сбой загрузки шаблонов проглатывался, running оставался true,
+            // и трекер «тихо» не работал до перезапуска программы.
+            running = false;
+            AppLogger.Error("TRACKER", "Start", ex);
+        }
+    }
+
+    // Восстановление аудио при выходе из программы (см. Start). Повторный вызов
+    // безопасен: switchedAudio сбрасывается, второй раз ничего не меняем.
+    private void OnProcessExit(object sender, EventArgs e)
+    {
+        try
+        {
+            if (switchedAudio && SettingsManager.GetBool("RestoreAudioAfterExit", true))
+            {
+                bool okPlayback = true, okCapture = true;
+                if (!string.IsNullOrEmpty(originalPlaybackId)) okPlayback = AudioInterop.SetDefaultDevice(originalPlaybackId);
+                if (!string.IsNullOrEmpty(originalCaptureId)) okCapture = AudioInterop.SetDefaultDevice(originalCaptureId);
+                // Строку «восстановлено» пишем только при успехе: раньше она появлялась
+                // и тогда, когда устройство к моменту выхода уже исчезло, и по логу
+                // нельзя было понять, почему звук остался на наушниках VR.
+                if (okPlayback && okCapture)
+                    AppLogger.Log("TRACKER", "Аудио восстановлено при выходе из программы.");
+                else
+                    AppLogger.Log("TRACKER", "Не удалось вернуть аудио-устройство при выходе из программы (playback=" + (originalPlaybackId ?? "-") + " ok=" + okPlayback + ", capture=" + (originalCaptureId ?? "-") + " ok=" + okCapture + ")");
+            }
+            switchedAudio = false;
+            // Приглушение игры могло остаться на 0.25 — снимаем его тоже.
+            AudioSessionDucking.SetDuck(false, "VTOLVR");
+        }
+        catch { }
     }
 
     private string JsonEscape(string s)
@@ -174,27 +221,101 @@ public class GameTracker
         return true;
     }
 
+    // Предел файла диагностики до ротации (1 МБ).
+    private const long DiagnosticsMaxBytes = 1024 * 1024;
+
+    // Каталог служебных файлов трекера (журнал вылетов, диагностика, статистика оружия).
+    // Настройки умеют уходить в запасной %TEMP%\VTOL_QoL (SettingsManager.Load), а эти
+    // три файла писались строго в %LOCALAPPDATA% и в ограниченном режиме терялись молча
+    // (catch { }), хотя рядом настройки сохранялись нормально.
+    private static readonly object dataDirLock = new object();
+    private static string dataDirCache = null;
+    private static bool flightLogErrorLogged = false;
+
+    private static string GetDataDir()
+    {
+        lock (dataDirLock)
+        {
+            if (dataDirCache != null) return dataDirCache;
+            string primary = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL");
+            string dir = primary;
+            bool writable = false;
+            try
+            {
+                Directory.CreateDirectory(primary);
+                // Имя пробы своё, а не как у SettingsManager: иначе при одновременной
+                // проверке один поток удалил бы файл пробы другого.
+                string probe = Path.Combine(primary, "tracker_write_probe.tmp");
+                File.WriteAllText(probe, "1");
+                File.Delete(probe);
+                writable = true;
+            }
+            catch { }
+            if (!writable)
+            {
+                // Тот же запасной каталог, что выбирает SettingsManager.
+                try
+                {
+                    string alt = Path.Combine(Path.GetTempPath(), "VTOL_QoL");
+                    Directory.CreateDirectory(alt);
+                    dir = alt;
+                    // Без этой строки непонятно, почему журнал не виден в окнах
+                    // «ЖУРНАЛ ВЫЛЕТОВ» и «ДИАГНОСТИКА ЛОГА» (они читают основной каталог).
+                    AppLogger.Log("TRACKER", "Каталог " + primary + " недоступен, служебные файлы трекера пишутся в " + alt);
+                }
+                catch { }
+            }
+            dataDirCache = dir;
+            return dir;
+        }
+    }
+
+    // Ротация файла диагностики: больше 1 МБ — переименовываем в «...txt.1»
+    // (прежний .1 затирается). Раньше файл рос без ограничения и никогда не чистился.
+    private static void RotateLogIfTooBig(string path, long maxBytes)
+    {
+        try
+        {
+            FileInfo fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length <= maxBytes) return;
+            string old = path + ".1";
+            try { if (File.Exists(old)) File.Delete(old); } catch { }
+            File.Move(path, old);
+            AppLogger.Log("TRACKER", "Файл " + Path.GetFileName(path) + " больше " + (maxBytes / 1024) + " КБ — переименован в " + Path.GetFileName(old));
+        }
+        catch { }
+    }
+
     private void WriteFlightLog(string action, string aircraft, string callsign, string dur, int kills, string note)
     {
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL");
+            string dir = GetDataDir();
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, "flight_logbook.txt");
             string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
             string entry = ts + "|" + action + "|" + aircraft + "|" + callsign + "|" + dur + "|" + kills + "|" + note;
             File.AppendAllText(path, entry + Environment.NewLine, Encoding.UTF8);
         }
-        catch { }
+        catch (Exception exLog)
+        {
+            // Раньше сбой записи журнала вылетов не оставлял в логе ни строки.
+            if (!flightLogErrorLogged)
+            {
+                flightLogErrorLogged = true;
+                AppLogger.Error("TRACKER", "Запись журнала вылетов (" + GetDataDir() + ")", exLog);
+            }
+        }
     }
 
     private void WriteDiagnostics(string line)
     {
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL");
+            string dir = GetDataDir();
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, "log_diagnostics.txt");
+            RotateLogIfTooBig(path, DiagnosticsMaxBytes);
             File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + " | " + line + Environment.NewLine, Encoding.UTF8);
         }
         catch { }
@@ -216,6 +337,8 @@ public class GameTracker
         DateTime sortieStart = DateTime.Now;
         long startEpoch = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
         long lastSeekPos = 0;
+        // Недописанный хвост последней строки Player.log (см. ниже в блоке чтения).
+        string pendingTail = "";
         bool wasRunning = false;
         // Один шафл на одну сессию игры (ставится при старте игры, срабатывает при выходе).
         bool shuffleOnExitPending = false;
@@ -267,8 +390,15 @@ public class GameTracker
                         }
                         if (switchedAudio && SettingsManager.GetBool("RestoreAudioAfterExit", true))
                         {
-                            if (!string.IsNullOrEmpty(originalPlaybackId)) AudioInterop.SetDefaultDevice(originalPlaybackId);
-                            if (!string.IsNullOrEmpty(originalCaptureId)) AudioInterop.SetDefaultDevice(originalCaptureId);
+                            // Результат вызова раньше игнорировался: если устройство к моменту
+                            // выхода исчезло (VR отключили), система молча оставалась на нём,
+                            // а в логе не было ни строки — жалобу «звук остался в наушниках»
+                            // было нечем проверить.
+                            bool okPlayback = true, okCapture = true;
+                            if (!string.IsNullOrEmpty(originalPlaybackId)) okPlayback = AudioInterop.SetDefaultDevice(originalPlaybackId);
+                            if (!string.IsNullOrEmpty(originalCaptureId)) okCapture = AudioInterop.SetDefaultDevice(originalCaptureId);
+                            if (!okPlayback || !okCapture)
+                                AppLogger.Log("TRACKER", "Не удалось вернуть аудио-устройство (playback=" + (originalPlaybackId ?? "-") + " ok=" + okPlayback + ", capture=" + (originalCaptureId ?? "-") + " ok=" + okCapture + ")");
                         }
                         switchedAudio = false;
                         if (inSortie)
@@ -359,8 +489,36 @@ public class GameTracker
                             fs.Seek(lastSeekPos, SeekOrigin.Begin);
                             using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
                             {
-                                string chunk = sr.ReadToEnd();
+                                string chunk = pendingTail + sr.ReadToEnd();
                                 lastSeekPos = fs.Position;
+                                // Игра может сбросить в файл недописанную строку. Позицию чтения
+                                // мы уже сдвинули, поэтому недописанный хвост пришёл бы отдельным
+                                // куском и разбор его не узнал бы — событие терялось. Отрезаем
+                                // хвост после последнего перевода строки и держим до следующего
+                                // прохода. Если хвост подозрительно длинный (мусор без переводов
+                                // строк), разбираем как есть, чтобы не копить его в памяти.
+                                if (chunk.Length > 0 && chunk[chunk.Length - 1] != '\n' && chunk.Length < 8192)
+                                {
+                                    int nlTail = chunk.LastIndexOf('\n');
+                                    pendingTail = nlTail >= 0 ? chunk.Substring(nlTail + 1) : chunk;
+                                    chunk = nlTail >= 0 ? chunk.Substring(0, nlTail + 1) : "";
+                                }
+                                else
+                                {
+                                    pendingTail = "";
+                                }
+
+                                // Unity переносит длинные сообщения (~64 симв.) и ПОВТОРЯЕТ
+                                // префикс «FlightLogger: » / «Lobby message from …: » на каждой
+                                // строке-продолжении. Без склейки длинные киллы приходят
+                                // обрывками и теряют хвост (Elo, причина гибели, «ejected»).
+                                // Склеиваем ВНУТРИ порции: перенос через границу порции —
+                                // редкий случай (порция это килобайты лога).
+                                if (chunk.IndexOf("FlightLogger:", StringComparison.Ordinal) >= 0)
+                                {
+                                    string[] mergedArr = DebriefEngine.MergeWrappedLogLines(chunk.Replace("\r\n", "\n").Split('\n'));
+                                    chunk = string.Join("\n", mergedArr);
+                                }
 
                                 if (DiagnosticsEnabled && chunk.Length > 0)
                                 {
@@ -509,7 +667,10 @@ public class GameTracker
                                     if (!string.IsNullOrEmpty(myNickEsc))
                                     {
                                         Match mActorVeh = Regex.Match(chunk, @"(?<val>" + aircraftRegexStr + @")\s*\(" + myNickEsc + @"\)", RegexOptions.IgnoreCase);
-                                        if (mActorVeh.Success)
+                                        // Пустая строка шаблона (в ini нет секций [Aircraft:…]) давала регэксп
+                                        // "()", он совпадал с пустым местом перед "(ник)" — борт записывался
+                                        // пустым. Такой результат игнорируем.
+                                        if (mActorVeh.Success && mActorVeh.Groups["val"].Value.Trim().Length > 0)
                                             veh = patterns.NormalizeAircraft(mActorVeh.Groups["val"].Value);
                                     }
 
@@ -755,8 +916,13 @@ public class GameTracker
                                         deathEventType = "KIA";
                                         string killer = CleanUnitDisplayName(mKilledBy.Groups["killer"].Value);
                                         string weap = mKilledBy.Groups["weapon"].Success ? CleanUnitDisplayName(mKilledBy.Groups["weapon"].Value) : "";
+                                        // Признак «об землю» ищем в ТОЙ ЖЕ строке лога, а не во всём
+                                        // куске (до 2 секунд записи, при первом чтении — мегабайты):
+                                        // слово «TerrainCollider» в чужой строке превращало смерть
+                                        // от ракеты в «Столкновение с землёй (CFIT)».
+                                        string killedLine = GetLineAt(chunk, mKilledBy.Index);
                                         if (killer.Equals("Environment", StringComparison.OrdinalIgnoreCase) ||
-                                        chunk.IndexOf("TerrainCollider", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        killedLine.IndexOf("TerrainCollider", StringComparison.OrdinalIgnoreCase) >= 0)
                                         {
                                             deathCauseCode = "CFIT";
                                             deathDetails = "Столкновение с землёй (CFIT)";
@@ -784,11 +950,16 @@ public class GameTracker
                                         deathCauseCode = "EJECT";
                                         deathDetails = "Катапультирование пилота";
                                     }
-                                    if (!hit && Regex.IsMatch(chunk, @"(?:FlightLogger:\s*[^\r\n]?\(" + myNickEsc + @"\)|(?:$|\b)" + myNickEsc + @"$?)[^\r\n]?\b(?:was killed|died|crashed)\b", RegexOptions.IgnoreCase))
+                                    Match mCrash = Regex.Match(chunk, @"(?:FlightLogger:\s*[^\r\n]?\(" + myNickEsc + @"\)|(?:$|\b)" + myNickEsc + @"$?)[^\r\n]?\b(?:was killed|died|crashed)\b", RegexOptions.IgnoreCase);
+                                    if (!hit && mCrash.Success)
                                     {
                                         hit = true;
                                         deathEventType = "KIA";
-                                        if (chunk.IndexOf("crashed", StringComparison.OrdinalIgnoreCase) >= 0 || chunk.IndexOf("terrain", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        // «crashed»/«terrain» — только по строке этого события. Раньше
+                                        // смотрели весь кусок, и чужое «Forced Dog into terrain»
+                                        // записывало смерть игрока как CFIT.
+                                        string crashLine = GetLineAt(chunk, mCrash.Index);
+                                        if (crashLine.IndexOf("crashed", StringComparison.OrdinalIgnoreCase) >= 0 || crashLine.IndexOf("terrain", StringComparison.OrdinalIgnoreCase) >= 0)
                                         {
                                             deathCauseCode = "CFIT";
                                             deathDetails = "Столкновение с землёй / крушение";
@@ -843,6 +1014,14 @@ public class GameTracker
                 {
                     AudioSessionDucking.SetDuck(false, "VTOLVR");
                 }
+
+                // Статус для главного окна не должен зависеть от Discord: раньше он
+                // заполнялся только внутри блока DiscordEnabled, поэтому при выключенном
+                // Discord индикатор «● Игра» навсегда оставался «не запущена».
+                IsGameActive = true;
+                string acFullDisplay = FormatAircraftWithRole(currentAircraft, currentCrewRole);
+                ActiveFlightSummary = inSortie ? (acFullDisplay + " (" + currentCallsign + ")") : "В ангаре / Меню";
+                if (!string.IsNullOrEmpty(myNick)) ActivePilotName = myNick;
 
                 // Discord IPC (строго с соблюдением Rate Limit 15 сек и без конфликта нескольких окон)
                 if (DiscordEnabled)
@@ -926,11 +1105,6 @@ public class GameTracker
                             }
                         }
                     }
-
-                    IsGameActive = true;
-                    string acFullDisplay = FormatAircraftWithRole(currentAircraft, currentCrewRole);
-                    ActiveFlightSummary = inSortie ? (acFullDisplay + " (" + currentCallsign + ")") : "В ангаре / Меню";
-                    if (!string.IsNullOrEmpty(myNick)) ActivePilotName = myNick;
 
                     if (pipe != null)
                     {
@@ -1016,8 +1190,15 @@ public class GameTracker
                 }
 
             }
-            catch
+            catch (Exception exLoop)
             {
+                // Раньше здесь был пустой catch: любое исключение в разборе Player.log
+                // молча выключало трекер до перезапуска (в логе — ни строки, понять
+                // причину было невозможно). Пишем первую ошибку, десятую и каждую сотую,
+                // чтобы не залить лог одинаковыми строками каждые 2 секунды.
+                loopErrorCount++;
+                if (loopErrorCount == 1 || loopErrorCount == 10 || loopErrorCount % 100 == 0)
+                    AppLogger.Error("TRACKER", "Основной цикл, ошибка №" + loopErrorCount, exLoop);
                 if (pipe != null) { try { pipe.Dispose(); } catch { } pipe = null; }
             }
             Thread.Sleep(2000);
@@ -1067,12 +1248,28 @@ public class GameTracker
         return s.Trim().Trim('.', ' ');
     }
 
+    // Строка текста, в которой находится позиция index (символы перевода строки
+    // отбрасываются). Нужна для проверки признаков по КОНКРЕТНОМУ событию, а не по
+    // всему куску лога: граница события — перевод строки (длинные сообщения перед
+    // разбором склеиваются в одну строку, поэтому это работает и для переносов).
+    private static string GetLineAt(string text, int index)
+    {
+        if (string.IsNullOrEmpty(text) || index < 0 || index >= text.Length) return "";
+        int start = text.LastIndexOf('\n', index);
+        start = start < 0 ? 0 : start + 1;
+        int end = text.IndexOf('\n', index);
+        if (end < 0) end = text.Length;
+        return text.Substring(start, end - start).Replace("\r", "");
+    }
+
     private void RecordWeaponStat(string weaponName, int addFired, int addHits)
     {
         if (string.IsNullOrEmpty(weaponName)) return;
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL");
+            // Тот же каталог, что у журнала вылетов: файл не должен теряться там,
+            // где каталог настроек уже переехал в запасной (см. GetDataDir).
+            string dir = GetDataDir();
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, "weapon_stats.ini");
 

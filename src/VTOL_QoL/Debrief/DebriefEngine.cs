@@ -85,7 +85,10 @@ public static class DebriefEngine
             bool aNat = a.EndsWith(".vtr", StringComparison.OrdinalIgnoreCase);
             bool bNat = b.EndsWith(".vtr", StringComparison.OrdinalIgnoreCase);
             if (aNat != bNat) return aNat ? -1 : 1;
-            return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
+            // Время изменения, затем путь (ordinal): без арбитра повторы, записанные в
+            // одну секунду, шли в выпадающем списке в порядке перечисления каталога.
+            return DebriefOrder.CompareFilesNewestFirst(
+                File.GetLastWriteTimeUtc(a), a, File.GetLastWriteTimeUtc(b), b);
         });
         return files;
     }
@@ -103,6 +106,11 @@ public static class DebriefEngine
 
 
         ComputeSessionBounds(s);
+        // Дубликаты у наземной техники: имена в повторе — имена ПРЕФАБОВ, поэтому
+        // 16 «Z20x2 Anti-Air Artillery» или 7 «SAM Radar» на карте неразличимы.
+        // Показному имени добавляется номер. Внутреннее Name не трогаем: по нему
+        // сопоставляются лучи, события из лога и цели пусков.
+        AssignGroundDisplayNames(s);
         try
         {
             string dbgPath = filePath + ".debug.txt";
@@ -110,6 +118,40 @@ public static class DebriefEngine
         }
         catch { }
         return s;
+    }
+
+    // Порядковые номера показных имён для наземной техники. Номер устойчив между
+    // загрузками одного файла: сущности идут в порядке разбора, а он детерминирован.
+    // Нумеруются только дубликаты (уникальное имя остаётся как есть — «Bunker A»
+    // не превратится в «Bunker A #1»), и только Ground: воздушные борта уже имеют
+    // позывные, а ракеты и так различимы по времени и цели.
+    private static void AssignGroundDisplayNames(DebriefSession s)
+    {
+        if (s == null || s.Entities == null) return;
+        Dictionary<string, int> counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (DebriefEntity ent in s.Entities)
+        {
+            if (ent == null) continue;
+            if (ent.Type != "Ground")
+            {
+                if (string.IsNullOrEmpty(ent.DisplayName)) ent.DisplayName = ent.Name;
+                continue;
+            }
+            string baseName = string.IsNullOrEmpty(ent.Name) ? (ent.Id ?? "") : ent.Name;
+            int n;
+            if (!counts.TryGetValue(baseName, out n)) n = 0;
+            n++;
+            counts[baseName] = n;
+            ent.DisplayName = n > 1 ? baseName + " #" + n.ToString(CultureInfo.InvariantCulture) : baseName;
+        }
+    }
+
+    // Сессия считается осмысленной, только если в ней есть хотя бы один юнит:
+    // на пустом/битом файле парсеры возвращают пустую сессию с названием из имени
+    // файла, и раньше это выглядело как «успешный разбор» (код 0 и пустой отчёт).
+    public static bool IsUsable(DebriefSession s)
+    {
+        return s != null && s.Entities != null && s.Entities.Count > 0;
     }
 
     // Загрузка реплея и выгрузка диагностического отчёта в файл (для CLI-проверки).
@@ -135,6 +177,9 @@ public static class DebriefEngine
         if (!string.IsNullOrEmpty(LastVtrDiagnostic))
             sb.AppendLine("VTR-Диагностика: " + LastVtrDiagnostic);
         sb.AppendLine("Миссия: " + (s.Title ?? "") + " | Карта: " + (s.MapTitle ?? ""));
+        // Погода и её источник: в дампе видно и значения, и путь к сценарию, из
+        // которого они взяты, — иначе «нет данных» невозможно отличить от сбоя.
+        sb.AppendLine(WeatherText.DumpLine(s));
         sb.AppendLine("Пилот: " + (s.PilotName ?? "") + " | Длительность: " + s.Duration.ToString("F1", CultureInfo.InvariantCulture) + " сек");
         sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "Границы X: [{0:F0} .. {1:F0}], Y: [{2:F0} .. {3:F0}]",
             s.BoundsMinX, s.BoundsMaxX, s.BoundsMinY, s.BoundsMaxY));
@@ -147,31 +192,35 @@ public static class DebriefEngine
             string pStart = e.Track.Count > 0 ? string.Format(CultureInfo.InvariantCulture, "({0:F0}, {1:F0}, alt={2:F0})", e.Track[0].X, e.Track[0].Y, e.Track[0].Alt) : "нет";
             string pEnd = e.Track.Count > 0 ? string.Format(CultureInfo.InvariantCulture, "({0:F0}, {1:F0}, alt={2:F0})", e.Track[e.Track.Count - 1].X, e.Track[e.Track.Count - 1].Y, e.Track[e.Track.Count - 1].Alt) : "нет";
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "[{0} | {1} | {2}] {3} (Пилот: {4}) | t=[{5:F1}..{6:F1}] | точек={7} | старт={8} -> финиш={9}",
-                e.Type, e.Coalition, e.RoleTag ?? "-", e.Name, e.Pilot ?? "-", e.FirstTime, e.LastTime, e.Track.Count, pStart, pEnd));
+                e.Type, e.Coalition, e.RoleTag ?? "-",
+                string.IsNullOrEmpty(e.DisplayName) ? e.Name : e.DisplayName, e.Pilot ?? "-", e.FirstTime, e.LastTime, e.Track.Count, pStart, pEnd));
         }
         sb.AppendLine();
         sb.AppendLine("--- КЛЮЧЕВЫЕ БОЕВЫЕ СОБЫТИЯ (ПУСКИ / ПОПАДАНИЯ / ПОВРЕЖДЕНИЯ / ГИБЕЛЬ) ---");
         foreach (TacticalEvent ev in s.Events)
         {
             if (ev.Kind == "RADAR") continue;
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "[{0:F1}s] [{1}/{2}] {3} | pos=({4:F0}, {5:F0}) | {6}",
-                ev.Time, ev.Kind, ev.Severity, ev.Title, ev.WorldX, ev.WorldY, ev.Description));
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "[{0:F1}s] [{1}/{2}] {3} | pos=({4:F0}, {5:F0}) | {6}{7}",
+                ev.Time, ev.Kind, ev.Severity, ev.Title, ev.WorldX, ev.WorldY, ev.Description,
+                string.IsNullOrEmpty(ev.Cause) ? "" : (" | причина: " + ev.Cause)));
         }
         sb.AppendLine();
         sb.AppendLine("--- ПОЛНАЯ ХРОНОЛОГИЯ СОБЫТИЙ (" + s.Events.Count + ") ---");
         foreach (TacticalEvent ev in s.Events)
         {
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "[{0:F1}s] [{1}/{2}] {3} | pos=({4:F0}, {5:F0}) | {6}",
-                ev.Time, ev.Kind, ev.Severity, ev.Title, ev.WorldX, ev.WorldY, ev.Description));
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "[{0:F1}s] [{1}/{2}] {3} | pos=({4:F0}, {5:F0}) | {6}{7}",
+                ev.Time, ev.Kind, ev.Severity, ev.Title, ev.WorldX, ev.WorldY, ev.Description,
+                string.IsNullOrEmpty(ev.Cause) ? "" : (" | причина: " + ev.Cause)));
         }
         sb.AppendLine();
         sb.AppendLine("--- ЛУЧИ РЛС/АРЛ/РЭБ (" + s.Beams.Count + ") ---");
         foreach (TacticalBeam bm in s.Beams)
         {
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "[{0:F1}..{1:F1}s] {2} | {3} (id={4}) -> {5} (id={6}) | From=({7:F0},{8:F0}) To=({9:F0},{10:F0})",
+                "[{0:F1}..{1:F1}s] {2} | {3} (id={4}) -> {5} (id={6}) | From=({7:F0},{8:F0}) To=({9:F0},{10:F0}){11}",
                 bm.StartTime, bm.EndTime, bm.Kind, bm.FromName ?? "-", bm.FromId ?? "-", bm.ToName ?? "-", bm.ToId ?? "-",
-                bm.FromX, bm.FromY, bm.ToX, bm.ToY));
+                bm.FromX, bm.FromY, bm.ToX, bm.ToY,
+                bm.Derived ? " | ВОССТАНОВЛЕН (не рисуется)" : ""));
         }
         sb.AppendLine();
         sb.AppendLine("--- АЭРОДРОМЫ (" + s.Airfields.Count + ") ---");
@@ -186,6 +235,22 @@ public static class DebriefEngine
         {
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "[{0} | {1}] {2} | pos=({3:F0}, {4:F0}) | r={5:F0}",
                 poi.Kind, poi.Coalition ?? "-", poi.Label, poi.X, poi.Y, poi.RadiusMeters));
+        }
+        sb.AppendLine();
+        sb.AppendLine("--- ТРАССЫ ПУШЕЧНОГО ОГНЯ (" + s.Tracers.Count + ") ---");
+        foreach (DebriefTracer tr in s.Tracers)
+        {
+            string start = "-", end = "-";
+            if (tr.Track.Count > 0)
+            {
+                DebriefSample a0 = tr.Track[0];
+                DebriefSample a1 = tr.Track[tr.Track.Count - 1];
+                start = string.Format(CultureInfo.InvariantCulture, "({0:F0}, {1:F0}, alt={2:F0})", a0.X, a0.Y, a0.Alt);
+                end = string.Format(CultureInfo.InvariantCulture, "({0:F0}, {1:F0}, alt={2:F0})", a1.X, a1.Y, a1.Alt);
+            }
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "[{0} | {1}] {2} | t=[{3:F1}..{4:F1}] | точек={5} | {6} -> {7}",
+                tr.Kind, tr.Coalition, tr.Id, tr.FirstTime, tr.LastTime, tr.Track.Count, start, end));
         }
         return sb.ToString();
     }
@@ -265,6 +330,24 @@ public static class DebriefEngine
     // =====================================================================
     // === ПОИСК ФАЙЛОВ КАРТ/СЦЕНАРИЕВ (.vts / .vtm) =======================
     // =====================================================================
+    // Папка контента Workshop. Раньше здесь стоял путь `@"....\workshop\content\667970"`,
+    // и это НЕ «на две папки выше»: «....» — обычное имя каталога, поэтому путь
+    // вёл в несуществующую папку «VTOL VR\....\workshop», и сценарии/карты из
+    // Workshop не находились никогда (проверено: Test-Path даёт False).
+    // Правильный путь: steamapps\common\VTOL VR → steamapps\workshop\content\667970.
+    private static string FindWorkshopDir()
+    {
+        string root = FindVtolRootDir();
+        if (string.IsNullOrEmpty(root)) return "";
+        try
+        {
+            string steamApps = Path.GetFullPath(Path.Combine(root, @"..\.."));
+            string ws = Path.Combine(steamApps, @"workshop\content\667970");
+            return Directory.Exists(ws) ? ws : "";
+        }
+        catch { return ""; }
+    }
+
     private static string FindMapFolder(string mapId, string vtsPath)
     {
         if (string.IsNullOrEmpty(mapId)) return null;
@@ -280,8 +363,8 @@ public static class DebriefEngine
         {
             candidates.Add(Path.Combine(root, "CustomMaps", mapId));
             candidates.Add(Path.Combine(root, "CustomScenarios", mapId));
-            string wsDir = Path.GetFullPath(Path.Combine(root, @"....\workshop\content\667970"));
-            if (Directory.Exists(wsDir))
+            string wsDir = FindWorkshopDir();
+            if (!string.IsNullOrEmpty(wsDir))
             {
                 try
                 {
@@ -300,27 +383,188 @@ public static class DebriefEngine
     }
     private static string FindVtsByScenarioId(string scenarioId)
     {
+        return FindScenarioFile(scenarioId, null);
+    }
+
+    // Поиск файла сценария по идентификатору. Раньше здесь искались только .vts,
+    // а миссии Workshop сохраняются в .vtsb — из-за этого для них сценарий не
+    // находился вовсе (ни команды, ни рельеф, ни погода). Кампания Workshop
+    // (campaignID из info.cfg) проверяется первой: файл лежит в её папке.
+    private static string FindScenarioFile(string scenarioId, string campaignId)
+    {
         if (string.IsNullOrEmpty(scenarioId)) return null;
         string root = FindVtolRootDir();
         if (string.IsNullOrEmpty(root)) return null;
         List<string> searchRoots = new List<string>();
+        string wsDir = FindWorkshopDir();
+        if (!string.IsNullOrEmpty(campaignId) && Directory.Exists(wsDir))
+        {
+            string campDir = Path.Combine(wsDir, campaignId);
+            if (Directory.Exists(campDir)) searchRoots.Add(campDir);
+        }
         searchRoots.Add(Path.Combine(root, "CustomScenarios"));
-        string wsDir = Path.GetFullPath(Path.Combine(root, @"....\workshop\content\667970"));
-        if (Directory.Exists(wsDir)) searchRoots.Add(wsDir);
+        if (Directory.Exists(wsDir) && !searchRoots.Contains(wsDir)) searchRoots.Add(wsDir);
+        string[] masks = new string[] { scenarioId + ".vts", scenarioId + ".vtsb" };
         foreach (string sr in searchRoots)
         {
             if (!Directory.Exists(sr)) continue;
-            try
+            foreach (string mask in masks)
             {
-                foreach (string f in Directory.GetFiles(sr, "*.vts", SearchOption.AllDirectories))
+                try
                 {
-                    if (Path.GetFileNameWithoutExtension(f).Equals(scenarioId, StringComparison.OrdinalIgnoreCase))
-                        return f;
+                    foreach (string f in Directory.GetFiles(sr, mask, SearchOption.AllDirectories))
+                    {
+                        if (Path.GetFileNameWithoutExtension(f).Equals(scenarioId, StringComparison.OrdinalIgnoreCase))
+                            return f;
+                    }
                 }
+                catch { }
             }
-            catch { }
         }
         return null;
+    }
+
+    // =====================================================================
+    // === ПОГОДА ИЗ ФАЙЛА СЦЕНАРИЯ ========================================
+    // =====================================================================
+    // В повторе погоды нет вообще: ни в info.cfg, ни в бинарном потоке .vtr
+    // (проверено поиском строк по файлу — там нет ни «weather», ни «wind»).
+    // Ветер, время суток и пресет записаны только в сценарии (.vts/.vtsb),
+    // который игра хранит отдельно, поэтому погоду можно показать, лишь когда
+    // сценарий нашёлся.
+    //
+    // .vtsb — это ТОТ ЖЕ текст, что .vts, но каждый байт сдвинут на постоянную
+    // величину (так же устроен .pngb, где сдвиг считается от сигнатуры PNG).
+    // Поэтому файл читается без установленной игры и без её сборок.
+    private static string ReadScenarioText(string path)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return "";
+        try
+        {
+            byte[] raw = File.ReadAllBytes(path);
+            if (raw.Length < 16) return "";
+            // Обычный текст (.vts) начинается с «CustomScenario».
+            if (raw[0] == (byte)'C') return Encoding.UTF8.GetString(raw);
+            int shift = raw[0] - (byte)'C';
+            StringBuilder sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+                sb.Append((char)((raw[i] - shift) & 0xFF));
+            string text = sb.ToString();
+            // Заголовок не сложился — сдвиг не тот. Возвращаем пусто, чтобы не
+            // показывать «погоду», вычитанную из мусора.
+            if (text.StartsWith("CustomScenario", StringComparison.Ordinal)) return text;
+            return "";
+        }
+        catch { return ""; }
+    }
+
+    // Погода вылета из найденного сценария. Молча ничего не делает, если
+    // сценария нет: интерфейс сам покажет «нет данных».
+    private static void ApplyScenarioWeather(DebriefSession s, string scenarioId, string campaignId)
+    {
+        if (s == null) return;
+        string path = FindScenarioFile(scenarioId, campaignId);
+        if (string.IsNullOrEmpty(path)) return;
+        string text = ReadScenarioText(path);
+        if (string.IsNullOrEmpty(text)) return;
+        ParseScenarioWeather(s, text, path);
+    }
+
+    private static void ParseScenarioWeather(DebriefSession s, string text, string path)
+    {
+        if (s == null || string.IsNullOrEmpty(text)) return;
+        bool any = false;
+
+        Match mDir = Regex.Match(text, @"(?m)^\s*windDir\s*=\s*([-\d\.eE+]+)");
+        if (mDir.Success) { s.WindDirDeg = ParseDoubleSafe(GetRegexGroup(mDir, 1)); any = true; }
+        Match mSpeed = Regex.Match(text, @"(?m)^\s*windSpeed\s*=\s*([-\d\.eE+]+)");
+        if (mSpeed.Success) { s.WindSpeedMs = ParseDoubleSafe(GetRegexGroup(mSpeed, 1)); any = true; }
+        Match mGust = Regex.Match(text, @"(?m)^\s*windGusts\s*=\s*([-\d\.eE+]+)");
+        if (mGust.Success) { s.WindGustMs = ParseDoubleSafe(GetRegexGroup(mGust, 1)); any = true; }
+        Match mVar = Regex.Match(text, @"(?m)^\s*windVariation\s*=\s*([-\d\.eE+]+)");
+        if (mVar.Success) { s.WindVariationMs = ParseDoubleSafe(GetRegexGroup(mVar, 1)); any = true; }
+
+        // Направление приводим к 0..360: в сценарии бывают и отрицательные углы.
+        s.WindDirDeg = ((s.WindDirDeg % 360.0) + 360.0) % 360.0;
+        if (s.WindSpeedMs < 0.0) s.WindSpeedMs = 0.0;
+
+        Match mWx = Regex.Match(text, @"(?m)^\s*defaultWeather\s*=\s*(-?\d+)");
+        if (mWx.Success)
+        {
+            int id;
+            if (int.TryParse(GetRegexGroup(mWx, 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out id))
+                s.WeatherPresetId = id;
+            any = true;
+        }
+
+        Match mTod = Regex.Match(text, @"(?m)^\s*customTimeOfDay\s*=\s*([-\d\.]+)");
+        if (mTod.Success) { s.TimeOfDayHour = ParseDoubleSafe(GetRegexGroup(mTod, 1), -1.0); any = true; }
+
+        Match mEnv = Regex.Match(text, @"(?m)^\s*envName\s*=\s*([^\r\n]+)");
+        if (mEnv.Success) s.EnvName = GetRegexGroup(mEnv, 1).Trim();
+
+        Match mMon = Regex.Match(text, @"(?m)^\s*month\s*=\s*(\d+)");
+        Match mDay = Regex.Match(text, @"(?m)^\s*day\s*=\s*(\d+)");
+        Match mYear = Regex.Match(text, @"(?m)^\s*year\s*=\s*(\d{4})");
+        if (mMon.Success && mDay.Success)
+        {
+            int mon, day, year;
+            int.TryParse(GetRegexGroup(mMon, 1), out mon);
+            int.TryParse(GetRegexGroup(mDay, 1), out day);
+            year = 0;
+            if (mYear.Success) int.TryParse(GetRegexGroup(mYear, 1), out year);
+            s.ScenarioStamp = year > 0
+                ? string.Format("{0:00}.{1:00}.{2}", day, mon, year)
+                : string.Format("{0:00}.{1:00}", day, mon);
+        }
+
+        // Пресет, ЗАДАННЫЙ В САМОМ СЦЕНАРИИ (WEATHER_PRESETS → PRESET{id, data}).
+        // Встроенные пресеты игры в файл не пишутся — там только числовой id, и
+        // придумывать по нему название («гроза»/«ясно») мы не будем: угадывание
+        // здесь дороже отсутствия строки.
+        if (s.WeatherPresetId >= 0)
+        {
+            foreach (Match mp in Regex.Matches(text, @"PRESET\s*\{([^{}]*)\}", RegexOptions.Singleline))
+            {
+                string block = mp.Groups[1].Value;
+                Match mId = Regex.Match(block, @"(?m)^\s*id\s*=\s*(-?\d+)");
+                if (!mId.Success) continue;
+                int pid;
+                if (!int.TryParse(GetRegexGroup(mId, 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out pid)) continue;
+                if (pid != s.WeatherPresetId) continue;
+                Match mData = Regex.Match(block, @"(?m)^\s*data\s*=\s*(.+)$");
+                if (mData.Success) ParseWeatherPresetData(s, mData.Groups[1].Value);
+                break;
+            }
+        }
+
+        s.WeatherKnown = any;
+        s.WeatherSource = path == null ? "" : path;
+    }
+
+    // Разбор строки пресета (WeatherPreset.WriteValue в игре). Формат в разных
+    // версиях разный, поэтому берём только те числовые поля, что удалось узнать
+    // по имени, и не считаем их обязательными.
+    private static void ParseWeatherPresetData(DebriefSession s, string data)
+    {
+        if (string.IsNullOrEmpty(data)) return;
+        Match mName = Regex.Match(data, @"(?:presetName|name)\s*=\s*([^;,\r\n]+)");
+        if (mName.Success)
+        {
+            string nm = mName.Groups[1].Value.Trim().Trim('"');
+            if (nm.Length > 0 && nm.IndexOf('=') < 0) s.WeatherPresetName = nm;
+        }
+        s.WeatherCloudiness = ReadPresetFloat(data, "cloudiness", s.WeatherCloudiness);
+        s.WeatherPrecipitation = ReadPresetFloat(data, "precipitation", s.WeatherPrecipitation);
+        s.WeatherFogDensity = ReadPresetFloat(data, "fogDensity", s.WeatherFogDensity);
+        s.WeatherLightningChance = ReadPresetFloat(data, "lightningChance", s.WeatherLightningChance);
+    }
+
+    private static double ReadPresetFloat(string data, string key, double fallback)
+    {
+        Match m = Regex.Match(data, key + @"\s*[=:]\s*([-\d\.eE+]+)");
+        if (!m.Success) return fallback;
+        return ParseDoubleSafe(GetRegexGroup(m, 1), fallback);
     }
     private static void BuildTerrainFromMapFolder(DebriefSession session, string mapFolder, string mapId)
     {
@@ -345,6 +589,9 @@ public static class DebriefEngine
         session.MapMinX = 0;
         session.MapMinY = 0;
         session.MapSizeMeters = totalMeters;
+        // Морской оттенок этой палитры: по нему рисуется бесконечный океан за краем
+        // heightmap, поэтому он должен совпадать с водой на самой подложке.
+        session.WaterColor = Color.FromArgb(255, 11, 24, 34);
         session.MapTitle = string.Format("{0} ({1:F0}x{1:F0} км, {2})", mapId, totalMeters / 1000.0, biome);
         string[] heightCandidates = new string[] { "height.png", "heightmap.png", "preview.png", "map.png" };
         string hPath = null;
@@ -429,6 +676,7 @@ public static class DebriefEngine
         session.MapMinX = centerX - sizeMeters * 0.5;
         session.MapMinY = centerY - sizeMeters * 0.5;
         session.MapSizeMeters = sizeMeters;
+        session.WaterColor = Color.FromArgb(255, 11, 24, 34);
         double p1 = (seed % 100) * 0.07;
         double p2 = ((seed / 100) % 100) * 0.11;
         for (int py = 0; py < sz; py++)
@@ -470,6 +718,8 @@ public static class DebriefEngine
         playerHeading = 0;
         if (string.IsNullOrEmpty(vtsPath) || !File.Exists(vtsPath)) return;
         string text = File.ReadAllText(vtsPath, Encoding.UTF8);
+        // Файл уже прочитан — заодно берём из него погоду (тот же текст сценария).
+        ParseScenarioWeather(session, text, vtsPath);
         Match mTitle = Regex.Match(text, @"(?m)^\sscenarioName\s=\s*(.+)$");
         if (mTitle.Success) session.Title = mTitle.Groups[1].Value.Trim();
         Match mMap = Regex.Match(text, @"(?m)^\smapID\s=\s*(.+)$");
@@ -1271,7 +1521,7 @@ public static class DebriefEngine
         List<DebriefSample> rawKeyPoints = new List<DebriefSample>();
         rawKeyPoints.Add(new DebriefSample { Time = 0, X = curX, Y = curY, Alt = curAlt, Heading = curHdg, Speed = 0 });
 
-        session.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
+        session.Events.Sort(DebriefOrder.CompareEvents);
         double lastLaunchTime = -1;
         double lastLaunchX = curX, lastLaunchY = curY, lastLaunchHdg = curHdg;
         int mslCounter = 0;
@@ -1611,8 +1861,8 @@ public static class DebriefEngine
             session.Events.Add(err);
             session.Mistakes.Add(err);
         }
-        session.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
-        session.Mistakes.Sort((a, b) => a.Time.CompareTo(b.Time));
+        session.Events.Sort(DebriefOrder.CompareEvents);
+        session.Mistakes.Sort(DebriefOrder.CompareEvents);
     }
     // =====================================================================
     // === ПАРСЕР TACVIEW ACMI (.acmi / .txt.acmi / .zip.acmi) =============
@@ -1809,8 +2059,8 @@ public static class DebriefEngine
         if (player == null) return;
         player.IsPlayer = true;
         session.PilotName = !string.IsNullOrEmpty(player.Pilot) ? player.Pilot : player.Name;
-        session.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
-        session.Mistakes.Sort((a, b) => a.Time.CompareTo(b.Time));
+        session.Events.Sort(DebriefOrder.CompareEvents);
+        session.Mistakes.Sort(DebriefOrder.CompareEvents);
     }
     // =====================================================================
     // === ИМПОРТ ПРОШЛОГО ВЫЛЕТА ИЗ PLAYER.LOG + ШТАТНОГО FLIGHTLOG =======
@@ -1858,6 +2108,369 @@ public static class DebriefEngine
         }
     }
 
+    // === СКЛЕЙКА ПЕРЕНОСОВ Player.log ======================================
+    // Игра (Unity) пишет длинные сообщения с переносом примерно на 64 символа,
+    // ПОВТОРЯЯ префикс на каждой строке-продолжении:
+    //     FlightLogger: nonox6 killed Dog with CFIT | nonox6 is placing (0
+    //     FlightLogger: %) | Dog Lost: 72 Elo
+    // Построчный разбор видел только обрывок: имя/Elo/«ejected» на стыке терялись,
+    // а словарь точного времени из FlightLogs (ключ — ПОЛНОЕ сообщение) никогда
+    // не срабатывал, и время шло по грубой эвристике «+0.25 с на строку».
+    // Склеиваем ТОЛЬКО поток «FlightLogger: ». Второй поток — «Lobby message from
+    // <хост>: …» — несёт тот же текст (префикс $log_), но под ОДНИМ префиксом
+    // идут разные виды сообщений ($log_ / ilst_ / join_ / acpt_), и склейка
+    // сшивала ростер lilst_ с киллом (проверено на живом логе: «…Lost: 16 Eloilst_…
+    // …Rean [3487],Allied…»). Для дебрифинга копия $log_ не нужна — берём
+    // FlightLogger и не рискуем испортить ростер.
+    private static string WrappedLogPrefixOf(string line)
+    {
+        const string fl = "FlightLogger: ";
+        if (line.StartsWith(fl, StringComparison.Ordinal)) return fl;
+        return null;
+    }
+
+    // Обрывок ли это перенесённой строки. Проверено на живом Player.log:
+    //   [2506] FlightLogger: nonox6 killed Dog with CFIT | nonox6 is placing (0   (len 70)
+    //   [2508] FlightLogger: %) | Dog Lost: 72 Elo                               (len 35)
+    // Обрывок НЕ содержит точки и укладывается в диапазон ширины переноса.
+    // Полные сообщения вида «...Forced Dog into terrain. Dist: 7844m. Multi: 1.69»
+    // содержат точку и обрывком не считаются (иначе два килла склеивались в один).
+    private const int WrapMinLen = 56;
+    private const int WrapMaxLen = 130;
+
+    private static bool IsOpenLogFragment(string text)
+    {
+        if (text == null) return false;
+        if (text.Length < WrapMinLen || text.Length > WrapMaxLen) return false;
+        if (text.IndexOf('.') >= 0) return false;
+        return true;
+    }
+
+    // Считается ли начало следующей строки продолжением предыдущего обрывка.
+    // Продолжение всегда начинается со строчной буквы, цифры или знака
+    // (примеры: «g Lost: 20 Elo …», «%) | Dog Lost: 72 Elo»). Если строка
+    // начинается с заглавной буквы — это уже новое сообщение.
+    private static bool LooksLikeContinuation(string remainder)
+    {
+        if (string.IsNullOrEmpty(remainder)) return false;
+        char c = remainder[0];
+        return !(char.IsLetter(c) && char.IsUpper(c));
+    }
+
+    // Превращает физические строки Player.log в логические сообщения.
+    // Префикс результата сохраняется: по нему ниже идёт разбор веток.
+    //
+    // ВАЖНО (проверено на живом логе): игра пишет ОДНО событие ДВУМЯ потоками —
+    // «FlightLogger: …» и «Lobby message from <хост>: $log_…», — и продолжения
+    // идут ВПЕРЕМЕШКУ: между первой и второй половиной одного потока стоит
+    // строка другого. Поэтому незавершённые сообщения хранятся ОТДЕЛЬНО по
+    // каждому префиксу, а не «предыдущая строка».
+    public static string[] MergeWrappedLogLines(string[] rawLines)
+    {
+        List<string> outp = new List<string>(rawLines.Length + 8);
+        Dictionary<string, StringBuilder> open =
+            new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
+
+        for (int i = 0; i < rawLines.Length; i++)
+        {
+            string line = rawLines[i];
+            string prefix = WrappedLogPrefixOf(line);
+            if (prefix == null)
+            {
+                // Строка без известного префикса: обрывки не закрывает, идёт как есть.
+                outp.Add(line);
+                continue;
+            }
+
+            StringBuilder held;
+            if (open.TryGetValue(prefix, out held))
+            {
+                string remainder = line.Substring(prefix.Length);
+                if (IsOpenLogFragment(held.ToString()) && LooksLikeContinuation(remainder))
+                {
+                    held.Append(remainder);
+                    // Продолжение принято; трогаем состояние только если
+                    // накопленное уже не выглядит обрывком.
+                    if (!IsOpenLogFragment(held.ToString()))
+                    {
+                        outp.Add(held.ToString());
+                        open.Remove(prefix);
+                    }
+                    continue;
+                }
+                // Не продолжение — выдаём накопленное и начинаем заново.
+                outp.Add(held.ToString());
+                open.Remove(prefix);
+            }
+
+            if (IsOpenLogFragment(line))
+                open[prefix] = new StringBuilder(line);
+            else
+                outp.Add(line);
+        }
+
+        // «Хвосты» без продолжения отдаём в конец — иначе сообщение потеряется.
+        foreach (KeyValuePair<string, StringBuilder> kv in open)
+            outp.Add(kv.Value.ToString());
+
+        return outp.ToArray();
+    }
+
+    // === ШТАТНЫЙ FLIGHTLOGS\*.txt ===========================================
+    // Игра сама дампит журнал вылета в <игра>\VTOLVR_Data\FlightLogs\*.txt
+    // (FlightLogger.DumpLog). Формат: «[H:MM:SS] сообщение», строки НЕ обёрнуты,
+    // время — миссионное. В отличие от Player.log и .vtr здесь есть ПРИЧИНА
+    // гибели: «explosion», «Bullet Impact», «Destroyed by event action.»,
+    // «(colliders (3) collided with TerrainCollider)», «Died by instantaneous
+    // G-force (165,3)». Записи сюда — только факты, ничего не додумываем.
+    private sealed class FlightLogRecord
+    {
+        public double Time;
+        public string Kind;     // "KILL" / "EJECT" / "OBJECTIVE" / "GFORCE"
+        public string Victim;   // кого убили / кто катапультировался
+        public string Killer;   // кто убил
+        public string Cause;    // причина / оружие
+        public string Text;     // исходная строка сообщения
+    }
+
+    // Путь к дампу журнала ИМЕННО этого вылета.
+    // Игра пишет в Player.log «Dumped flight log to: <путь>», а имя файла лога —
+    // «дд.ММ.гггг Ч-мм-сс.txt». Папка FlightLogs копит журналы РАЗНЫХ миссий,
+    // поэтому «самый свежий файл» брать нельзя: к повороту приклеивался чужой
+    // журнал (на реальном A1 появлялись задачи на 653/680 с при длительности
+    // 489 с). Сопоставляем по ДАТЕ из info.cfg повтора.
+    private static string FindFlightLogFile(string replayDate)
+    {
+        try
+        {
+            // Тег даты повтора в формате имени файла: «дд.ММ.гггг».
+            string dateTag = null;
+            if (!string.IsNullOrEmpty(replayDate))
+            {
+                Match dm = Regex.Match(replayDate, @"(\d{2})\.(\d{2})\.(\d{4})");
+                if (dm.Success)
+                    dateTag = dm.Groups[1].Value + "." + dm.Groups[2].Value + "." + dm.Groups[3].Value;
+            }
+
+            bool DateOk(string path)
+            {
+                if (string.IsNullOrEmpty(dateTag)) return true;   // дата повтора неизвестна — не отсекаем
+                return Path.GetFileName(path).StartsWith(dateTag, StringComparison.Ordinal);
+            }
+
+            string localLow = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "Low",
+                @"Boundless Dynamics, LLC\VTOLVR");
+            string playerLog = Path.Combine(localLow, "Player.log");
+            if (File.Exists(playerLog))
+            {
+                string head = File.ReadAllText(playerLog, Encoding.UTF8);
+                Match m = Regex.Match(head, @"Dumped flight log to:\s*([^\r\n]+?\.txt)", RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    string p = GetRegexGroup(m, 1).Trim();
+                    if (File.Exists(p) && DateOk(p)) return p;
+                }
+            }
+
+            string root = FindVtolRootDir();
+            if (string.IsNullOrEmpty(root)) return null;
+            string dir = Path.Combine(root, @"VTOLVR_Data\FlightLogs");
+            if (!Directory.Exists(dir)) return null;
+            string[] files = Directory.GetFiles(dir, "*.txt");
+            if (files.Length == 0) return null;
+            Array.Sort(files, (a, b) => DebriefOrder.CompareFilesNewestFirst(
+                File.GetLastWriteTimeUtc(a), a, File.GetLastWriteTimeUtc(b), b));
+            foreach (string f in files)
+                if (DateOk(f)) return f;
+
+            // Даты не совпали ни с одним журналом — это НЕ наш вылет.
+            return null;
+        }
+        catch { return null; }
+    }
+
+    private static double FlightLogSec(string h, string m, string s)
+    {
+        return ParseDoubleSafe(h) * 3600.0 + ParseDoubleSafe(m) * 60.0 + ParseDoubleSafe(s);
+    }
+
+    // Разбор файла полётного лога по каталогу событий (см. _research\02_logs_and_savedata.md §2.2).
+    private static List<FlightLogRecord> ParseFlightLog(string path)
+    {
+        List<FlightLogRecord> list = new List<FlightLogRecord>();
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return list;
+        string[] lines;
+        try { lines = File.ReadAllLines(path, Encoding.UTF8); } catch { return list; }
+
+        Regex reTime = new Regex(@"^\[(\d+):(\d+):(\d+)\]\s*(.+)$");
+        Regex reKillActive = new Regex(@"^(.+?) killed (.+?)(?: \(([^)]*)\))? with (.+?)\.?$", RegexOptions.IgnoreCase);
+        Regex reKillPassive = new Regex(@"^(.+?) was killed by (.+?)\.\s*(.*)$", RegexOptions.IgnoreCase);
+        Regex reKillBare = new Regex(@"^(.+?) was killed\.?$", RegexOptions.IgnoreCase);
+        Regex reEject = new Regex(@"^(.+?) ejected\.?$", RegexOptions.IgnoreCase);
+        Regex reObjective = new Regex(@"^(Completed|Failed) objective:\s*(.+)$", RegexOptions.IgnoreCase);
+        Regex reGForce = new Regex(@"^Died by instantaneous G-force\s*\((\d+)[,.](\d+)\)", RegexOptions.IgnoreCase);
+
+        foreach (string raw in lines)
+        {
+            Match mt = reTime.Match(raw);
+            if (!mt.Success) continue;
+            double t = FlightLogSec(GetRegexGroup(mt, 1), GetRegexGroup(mt, 2), GetRegexGroup(mt, 3));
+            string msg = GetRegexGroup(mt, 4).Trim();
+            if (msg.Length == 0) continue;
+            if (msg.Equals("Flight log dumped to file.", StringComparison.OrdinalIgnoreCase)) continue;
+
+            Match mo = reObjective.Match(msg);
+            if (mo.Success)
+            {
+                list.Add(new FlightLogRecord
+                {
+                    Time = t,
+                    Kind = "OBJECTIVE",
+                    Victim = GetRegexGroup(mo, 2).Trim(),
+                    Cause = GetRegexGroup(mo, 1).Trim(),
+                    Text = msg
+                });
+                continue;
+            }
+
+            Match mg = reGForce.Match(msg);
+            if (mg.Success)
+            {
+                list.Add(new FlightLogRecord
+                {
+                    Time = t,
+                    Kind = "GFORCE",
+                    Cause = string.Format("перегрузка {0},{1} G", GetRegexGroup(mg, 1), GetRegexGroup(mg, 2)),
+                    Text = msg
+                });
+                continue;
+            }
+
+            Match me = reEject.Match(msg);
+            if (me.Success)
+            {
+                list.Add(new FlightLogRecord { Time = t, Kind = "EJECT", Victim = GetRegexGroup(me, 1).Trim(), Text = msg });
+                continue;
+            }
+
+            Match mpa = reKillPassive.Match(msg);
+            if (mpa.Success)
+            {
+                list.Add(new FlightLogRecord
+                {
+                    Time = t,
+                    Kind = "KILL",
+                    Victim = GetRegexGroup(mpa, 1).Trim(),
+                    Killer = GetRegexGroup(mpa, 2).Trim(),
+                    Cause = GetRegexGroup(mpa, 3).Trim(),
+                    Text = msg
+                });
+                continue;
+            }
+
+            Match mak = reKillActive.Match(msg);
+            if (mak.Success)
+            {
+                list.Add(new FlightLogRecord
+                {
+                    Time = t,
+                    Kind = "KILL",
+                    Killer = GetRegexGroup(mak, 1).Trim(),
+                    Victim = GetRegexGroup(mak, 2).Trim(),
+                    Cause = GetRegexGroup(mak, 4).Trim(),
+                    Text = msg
+                });
+                continue;
+            }
+
+            Match mb = reKillBare.Match(msg);
+            if (mb.Success)
+            {
+                list.Add(new FlightLogRecord { Time = t, Kind = "KILL", Victim = GetRegexGroup(mb, 1).Trim(), Text = msg });
+            }
+        }
+        return list;
+    }
+
+    // Дополняет уже построенные события причиной гибели из FlightLogs.
+    // Сопоставление строгое по времени (±2.5 с) И по имени жертвы в заголовке —
+    // если совпадения нет, событие просто остаётся без причины (никаких догадок).
+    private static void EnrichEventsWithFlightLog(DebriefSession s, List<FlightLogRecord> recs)
+    {
+        if (s == null || recs == null || recs.Count == 0) return;
+        int enriched = 0;
+
+        foreach (TacticalEvent ev in s.Events)
+        {
+            if (ev.Kind != "KILL" && ev.Kind != "KIA" && ev.Kind != "GROUND_KILL") continue;
+            if (!string.IsNullOrEmpty(ev.Cause)) continue;
+
+            foreach (FlightLogRecord r in recs)
+            {
+                if (r.Kind != "KILL") continue;
+                if (Math.Abs(r.Time - ev.Time) > 2.5) continue;
+                if (string.IsNullOrEmpty(r.Victim)) continue;
+                // Жертва из лога должна упоминаться в заголовке события.
+                if (ev.Title == null || ev.Title.IndexOf(r.Victim, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                if (!string.IsNullOrEmpty(r.Cause)) ev.Cause = r.Cause.Trim();
+                if (!string.IsNullOrEmpty(r.Cause) && ev.Description != null &&
+                    ev.Description.IndexOf("Причина:", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    ev.Description += "  Причина: " + r.Cause.Trim() + ".";
+                }
+                enriched++;
+                break;
+            }
+        }
+
+        // Гейт по содержимому: журнал обязан «узнавать» участников ЭТОГО вылета.
+        // Папка FlightLogs копит журналы разных миссий, и совпадения только по
+        // дате мало: у повтора «base» (сохранён 20:24) дата 23.11 совпала с
+        // журналом, дампленным в 16:33 — это другая сессия, и его задачи
+        // («Защитить заправщик», «Survive») к сценарию повтора не относятся.
+        // Если ни один юнит журнала не встречается среди юнитов повтора —
+        // считаем журнал чужим и НИЧЕГО не добавляем.
+        bool overlaps = false;
+        foreach (FlightLogRecord r in recs)
+        {
+            string nm = r.Victim ?? r.Killer;
+            if (string.IsNullOrEmpty(nm)) continue;
+            foreach (DebriefEntity e in s.Entities)
+            {
+                if (e.Name == null || e.Name.Length == 0) continue;
+                if (e.Name.IndexOf(nm, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    nm.IndexOf(e.Name, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (overlaps) break;
+        }
+        if (!overlaps) return;
+
+        // Цели миссии (Completed/Failed objective) — их в .vtr нет вовсе.
+        foreach (FlightLogRecord r in recs)
+        {
+            if (r.Kind != "OBJECTIVE") continue;
+            bool ok = r.Cause.Equals("Completed", StringComparison.OrdinalIgnoreCase);
+            s.Events.Add(new TacticalEvent
+            {
+                Time = r.Time,
+                Kind = ok ? "OBJECTIVE_DONE" : "OBJECTIVE_FAIL",
+                Severity = ok ? "GOOD" : "WARNING",
+                Category = ok ? "SUCCESS" : "MISTAKE",
+                Title = (ok ? "Выполнена задача: " : "Провалена задача: ") + (r.Victim ?? ""),
+                Description = "Запись штатного полётного журнала VTOL VR.",
+                RawSource = "FlightLogs"
+            });
+        }
+
+        if (enriched > 0 || recs.Count > 0)
+            LastVtrDiagnostic += string.Format(" | FlightLogs: записей={0}, причин подставлено={1}", recs.Count, enriched);
+    }
+
     public static string ImportFromPlayerLog(string logFilePath, string fallbackNick)
     {
         if (string.IsNullOrEmpty(logFilePath) || !File.Exists(logFilePath))
@@ -1884,7 +2497,9 @@ public static class DebriefEngine
         if (string.IsNullOrEmpty(myNick)) myNick = "Pilot";
 
         // Разбиваем Player.log строго ПО ЦЕЛЬНЫМ КАТКАМ / МИССИЯМ (а не по респавнам внутри боя!)
-        string[] allLines = content.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        // Переносы Player.log склеиваем ДО разбора: иначе длинный килл приходит
+    // обрывком, а привязка точного времени из FlightLogs не находит ключ.
+    string[] allLines = MergeWrappedLogLines(content.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
         List<int> battleStarts = new List<int>();
         List<string> battleTitles = new List<string>();
         List<string> battleCamps = new List<string>();
@@ -2458,6 +3073,10 @@ public static class DebriefEngine
         s.HasFullRadarCoords = true;
         s.PilotName = preferredPilot ?? "Pilot";
 
+        // Погода — только из файла сценария: в самом повторе её нет. Если миссию
+        // удалили из Workshop, поля останутся «неизвестно», и интерфейс так и скажет.
+        ApplyScenarioWeather(s, scenId, campId);
+
         string dataPath = !string.IsNullOrEmpty(explicitDataPath) ? explicitDataPath : Path.Combine(repDir, "data");
         bool parsedBinary = false;
         if (File.Exists(dataPath))
@@ -2506,7 +3125,10 @@ public static class DebriefEngine
                         List<DebriefEntity> playerSorties = new List<DebriefEntity>();
                         foreach (DebriefEntity e in s.Entities)
                             if (e.IsPlayer) playerSorties.Add(e);
-                        playerSorties.Sort((a, b) => a.FirstTime.CompareTo(b.FirstTime));
+                        // Полный порядок (время старта, затем Id борта): при равном FirstTime —
+                        // а лог перебазируется к нулю и у двух бортов игрока старт совпадает —
+                        // координаты DAMAGE-событий брались у произвольного из них.
+                        playerSorties.Sort(DebriefOrder.CompareEntitiesByFirstTime);
 
                         List<TacticalEvent> validLogEvents = new List<TacticalEvent>();
                         if (logSession != null)
@@ -2542,7 +3164,40 @@ public static class DebriefEngine
         // Добавляем чистые события из самого 3D-потока VTR (пуски ваших ракет и пуски союзников)
         BuildNativeVtrEvents(s);
         BuildPilotInsights(s);
-        s.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
+
+        // Причина гибели и задачи миссии — только в штатном FlightLogs\*.txt.
+        // В .vtr и Player.log этой информации нет. Если подходящего дампа нет
+        // или он не совпал по времени/имени, события остаются как были.
+        try
+        {
+            // Дата вылета из info.cfg: по ней отбирается «свой» журнал, иначе
+            // к повороту приклеивался журнал другой миссии из той же папки.
+            Match mDate = Regex.Match(infoTxt, @"date\s*=\s*([^\r\n]+)");
+            string replayDate = mDate.Success ? GetRegexGroup(mDate, 1).Trim() : "";
+
+            string flightLogPath = FindFlightLogFile(replayDate);
+            if (!string.IsNullOrEmpty(flightLogPath))
+            {
+                List<FlightLogRecord> flRecords = ParseFlightLog(flightLogPath);
+                // Записи за пределами вылета — заведомо из другой миссии.
+                List<FlightLogRecord> fit = new List<FlightLogRecord>();
+                foreach (FlightLogRecord r in flRecords)
+                    if (r.Time <= s.Duration + 30.0) fit.Add(r);
+                EnrichEventsWithFlightLog(s, fit);
+            }
+        }
+        catch { }
+
+        s.Events.Sort(DebriefOrder.CompareEvents);
+        // Ошибки и рекомендации печатаются отдельной секцией, и здесь их порядок до
+        // сих пор оставался порядком добавления: перегрузка/CFIT/«нет манёвра» приходят
+        // из BuildPilotInsights и BuildNativeVtrEvents, угрозы — из
+        // AddEnemyThreatAndRwrEvents, то есть из разных мест. Из-за этого в секции
+        // «ОШИБКИ И РЕКОМЕНДАЦИИ» время шло 08:02 → 07:49 → 06:11 → 07:57, хотя
+        // соседняя секция «УГРОЗЫ ПО ВАМ» (s.Events) уже была хронологической.
+        // Сортируем тем же полным компаратором, что и события. Проверка на null — на
+        // случай сессии, собранной не нашим загрузчиком.
+        if (s.Mistakes != null) s.Mistakes.Sort(DebriefOrder.CompareEvents);
 
         ComputeSessionBounds(s);
         // Определяем реальные мировые границы карты из координат юнитов и heightmap.pngb:
@@ -2935,6 +3590,10 @@ public static class DebriefEngine
             //   7/8 вертолёты. Имена подтверждают: ET=2 «Allied Infantry», ET=3 «Enemy Infantry»,
             //   ET=4 «Carrier», ET=5 «Gun Boat», ET=0 «AV-42C», ET=1 «T-55 Tyro», ET=7 «AH-94».
             Dictionary<int, string> idToRealName = new Dictionary<int, string>();
+            // Каталожный id юнита из TrackMetadata.identity (точный id префаба: 97=F/A-26B,
+            // 98=F-45A, 8=AIM-120, 12=AIM-9 ...). Его нет в DebriefEntity — классификация
+            // шла регулярками по имени, что хрупко и путает похожие названия.
+            Dictionary<int, int> idToIdentity = new Dictionary<int, int>();
 
             try
             {
@@ -2979,6 +3638,8 @@ public static class DebriefEngine
                                 if (mv == null) continue;
                                 if (mf.FieldType == typeof(string) && !string.IsNullOrEmpty(mv as string))
                                     idToRealName[eid] = mv as string;
+                                else if (mf.Name == "identity" && mf.FieldType == typeof(int))
+                                    idToIdentity[eid] = (int)mv;
                             }
                         }
                     }
@@ -3130,6 +3791,9 @@ public static class DebriefEngine
                 else if (unitClass == "Chopper") roleTag = "Chopper";
                 else roleTag = DetectUnitRole(name);
 
+                int entIdentity = -1;
+                if (!idToIdentity.TryGetValue(entId, out entIdentity)) entIdentity = -1;
+
                 DebriefEntity ent = new DebriefEntity
                 {
                     Id = "vtr_" + entId,
@@ -3140,7 +3804,8 @@ public static class DebriefEngine
                     Coalition = coalition,
                     RoleTag = roleTag,
                     IsPlayer = isMe,
-                    NativeType = entTypeCode
+                    NativeType = entTypeCode,
+                    Identity = entIdentity
                 };
 
                 foreach (object kf in keys)
@@ -3408,6 +4073,17 @@ public static class DebriefEngine
                         if (kfList == null || kfList.Count == 0) continue;
 
                         string metaTypeName = meta != null ? meta.GetType().Name : "";
+
+                        // Пули/снаряды из VTRPooledProjectile: у метаданных НЕТ id владельца,
+                        // поэтому ниже ownerId остался бы -1, srcEnt == null и весь трек
+                        // молча выбрасывался. Кадры PooledProjectileKeyframe содержат
+                        // active + globalPos + velocity — это готовые точки траектории.
+                        if (metaTypeName.Equals("PooledProjectileMetadata", StringComparison.OrdinalIgnoreCase))
+                        {
+                            DecodeProjectileTracks(session, kfList, Convert.ToInt32(cde.Key), bf);
+                            continue;
+                        }
+
                         bool isJammer = !metaTypeName.Equals("RadarLockReplayMetadata", StringComparison.OrdinalIgnoreCase);
 
                         int ownerId = -1;
@@ -3549,7 +4225,13 @@ public static class DebriefEngine
 
                             bool isMyBeam = srcEnt.IsPlayer || (srcEnt.Pilot != null && srcEnt.Pilot.StartsWith("MY_MISSILE:"));
                             string bKind = srcEnt.Coalition == "Enemies" ? "RWR_SPIKE" : (isMyBeam ? "MY_LOCK" : "ALLY_LOCK");
-                            string labelFrom = (srcEnt.Type == "Missile" ? "[АРЛ] " : "") + srcEnt.Name;
+                            // Подпись источника: метка ТИПА НАВЕДЕНИЯ ракеты из справочника MissileGuidance
+                            // (ИК/ОПТ/ПРР/SARH/АРЛ/ГПС/…), а не безусловное «[АРЛ]» как раньше.
+                            // Здесь у ракеты заведомо есть LockingRadar (иначе не было бы этого трека),
+                            // но конкретный тип всё равно берём из таблицы: LockingRadar в игре стоит
+                            // и у ракет с полуактивной РЛ ГСН, которую нельзя называть активной.
+                            bool srcIsMissile = srcEnt.Type == "Missile";
+                            string labelFrom = srcIsMissile ? MissileGuidance.LabelFor(srcEnt.Name) : srcEnt.Name;
 
                             DebriefSample s1 = srcEnt.GetStateAt(kt) ?? (srcEnt.Track.Count > 0 ? srcEnt.Track[0] : null);
                             DebriefSample s2 = dstEnt.GetStateAt(kt) ?? (dstEnt.Track.Count > 0 ? dstEnt.Track[0] : null);
@@ -3567,7 +4249,8 @@ public static class DebriefEngine
                                     FromX = s1.X,
                                     FromY = s1.Y,
                                     ToX = s2.X,
-                                    ToY = s2.Y
+                                    ToY = s2.Y,
+                                    IsMissileSource = srcIsMissile
                                 });
                                 decodedBeams++;
                             }
@@ -3599,6 +4282,16 @@ public static class DebriefEngine
                     {
                         if (kf == null) continue;
                         Type kft = kf.GetType();
+
+                        // Пули из eventTrack: BulletEventKeyframe (eventType=1) — одиночный
+                        // кадр рождения пули (fp + velocity + lifeTime). Прежний фильтр
+                        // «только WorldEventKeyframe, evType 0/2/3» их выбрасывал.
+                        // По кадру строим прямолинейный след на время жизни.
+                        if (kft.Name == "BulletEventKeyframe")
+                        {
+                            DecodeBulletEvent(session, kf, bf);
+                            continue;
+                        }
                         if (kft.Name != "WorldEventKeyframe") continue;
                         System.Reflection.FieldInfo fEt = kft.GetField("eventType", bf);
                         if (fEt == null) continue;
@@ -3654,7 +4347,7 @@ public static class DebriefEngine
 
             ComputePlayerPeaks(session);
 
-            log.AppendFormat(" | Лучей РЛС/АРЛ/РЭБ={0} | Итого юнитов={1}, кадров={2}, длительность={3:F1}с", decodedBeams, session.Entities.Count, totalFrames, maxT);
+            log.AppendFormat(" | Лучей РЛС/АРЛ/РЭБ={0} | Трасс={1} | Итого юнитов={2}, кадров={3}, длительность={4:F1}с", decodedBeams, session.Tracers.Count, session.Entities.Count, totalFrames, maxT);
             diagLog = log.ToString();
             if (session.Entities.Count > 0 && totalFrames > 10)
             {
@@ -3674,27 +4367,29 @@ public static class DebriefEngine
     }
     private static void ComputePlayerPeaks(DebriefSession s)
     {
-        DebriefEntity player = null;
-        foreach (DebriefEntity e in s.Entities)
-            if (e.IsPlayer && e.Track.Count > 1) { player = e; break; }
-        if (player == null) return;
-
-        for (int i = 1; i < player.Track.Count; i++)
+        // Считаем пиковые значения по ВСЕМ вылетам игрока (респавн создаёт несколько
+        // сущностей с IsPlayer=true). Раньше брался только первый, короткий вылет —
+        // из-за этого «макс. скорость/перегрузка» были сильно занижены.
+        foreach (DebriefEntity player in s.Entities)
         {
-            DebriefSample a = player.Track[i - 1];
-            DebriefSample b = player.Track[i];
-            double dt = b.Time - a.Time;
-            if (dt <= 0.02) continue;
-            double va = Math.Sqrt(a.VX * a.VX + a.VY * a.VY + a.VZ * a.VZ);
-            double vb = Math.Sqrt(b.VX * b.VX + b.VY * b.VY + b.VZ * b.VZ);
-            if (va < 5.0 || vb < 5.0) continue; // обрыв трека / телепорт
-            double dvx = b.VX - a.VX, dvy = b.VY - a.VY, dvz = b.VZ - a.VZ;
-            double dv = Math.Sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
-            double g = dv / dt / 9.80665;
-            if (g > 25.0) continue; // выброс в данных
-            if (g > s.PlayerMaxG) { s.PlayerMaxG = g; s.PlayerMaxGTime = b.Time; }
-            if (b.Speed > s.PlayerMaxSpeed) s.PlayerMaxSpeed = b.Speed;
-            if (b.Alt < s.PlayerMinAlt) { s.PlayerMinAlt = b.Alt; s.PlayerMinAltTime = b.Time; }
+            if (!player.IsPlayer || player.Track.Count < 2) continue;
+            for (int i = 1; i < player.Track.Count; i++)
+            {
+                DebriefSample a = player.Track[i - 1];
+                DebriefSample b = player.Track[i];
+                double dt = b.Time - a.Time;
+                if (dt <= 0.02) continue;
+                double va = Math.Sqrt(a.VX * a.VX + a.VY * a.VY + a.VZ * a.VZ);
+                double vb = Math.Sqrt(b.VX * b.VX + b.VY * b.VY + b.VZ * b.VZ);
+                if (va < 5.0 || vb < 5.0) continue; // обрыв трека / телепорт
+                double dvx = b.VX - a.VX, dvy = b.VY - a.VY, dvz = b.VZ - a.VZ;
+                double dv = Math.Sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
+                double g = dv / dt / 9.80665;
+                if (g > 25.0) continue; // выброс в данных
+                if (g > s.PlayerMaxG) { s.PlayerMaxG = g; s.PlayerMaxGTime = b.Time; }
+                if (b.Speed > s.PlayerMaxSpeed) s.PlayerMaxSpeed = b.Speed;
+                if (b.Alt < s.PlayerMinAlt) { s.PlayerMinAlt = b.Alt; s.PlayerMinAltTime = b.Time; }
+            }
         }
     }
 
@@ -3840,6 +4535,150 @@ public static class DebriefEngine
             DirY = dz,   // мировая ось Z -> плоскость карты
             DirZ = dy    // мировая ось Y -> высота
         });
+    }
+
+    // Разбор customTracks-дорожки VTRPooledProjectile (пушечный огонь): кадры
+    // PooledProjectileKeyframe { active, globalPos, velocity } → точки трассы.
+    // globalPos — мировой Vector3 (x=восток, y=высота, z=север), как в MotionKeyframe.
+    //
+    // ВАЖНО: дорожка — это ПУЛ-СЛОТ, который переиспользуется: один трек живёт
+    // сотни секунд и содержит серию снарядов, разделённых кадрами active=false.
+    // Поэтому контигуозные серии active=true разрезаются на ОТДЕЛЬНЫЕ трассы —
+    // иначе получается одна «ракета», летящая 6 минут.
+    private static void DecodeProjectileTracks(DebriefSession s, System.Collections.IList kfList, object trackKey, System.Reflection.BindingFlags bf)
+    {
+        try
+        {
+            string key = trackKey == null ? "?" : trackKey.ToString();
+            DebriefTracer cur = null;
+            int segIdx = 0;
+            int total = 0;
+
+            for (int k = 0; k < kfList.Count; k++)
+            {
+                object kf = kfList[k];
+                if (kf == null) continue;
+                Type kft = kf.GetType();
+                float kt = 0f;
+                bool active = true;
+                double px = 0, py = 0, pz = 0;
+                bool hasPos = false;
+                foreach (System.Reflection.FieldInfo kff in kft.GetFields(bf))
+                {
+                    object kv = kff.GetValue(kf);
+                    if (kv == null) continue;
+                    if (kff.FieldType == typeof(float) && kff.Name.Equals("t", StringComparison.OrdinalIgnoreCase))
+                        kt = (float)kv;
+                    else if (kff.FieldType == typeof(bool) && kff.Name.Equals("active", StringComparison.OrdinalIgnoreCase))
+                        active = (bool)kv;
+                    else if (kff.FieldType.Name == "Vector3" && kff.Name.Equals("globalPos", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Type v3t = kv.GetType();
+                        System.Reflection.FieldInfo fx = v3t.GetField("x", bf);
+                        System.Reflection.FieldInfo fy = v3t.GetField("y", bf);
+                        System.Reflection.FieldInfo fz = v3t.GetField("z", bf);
+                        if (fx != null && fy != null && fz != null)
+                        {
+                            px = Convert.ToDouble(fx.GetValue(kv));
+                            py = Convert.ToDouble(fy.GetValue(kv));
+                            pz = Convert.ToDouble(fz.GetValue(kv));
+                            hasPos = true;
+                        }
+                    }
+                }
+                if (!hasPos) continue;
+
+                if (!active)
+                {
+                    // Снаряд погас: закрываем серию. Сегмент из одной точки смысла не имеет.
+                    if (cur != null && cur.Track.Count >= 2) { s.Tracers.Add(cur); total++; }
+                    cur = null;
+                    continue;
+                }
+
+                if (cur == null)
+                {
+                    cur = new DebriefTracer();
+                    segIdx++;
+                    cur.Id = "proj_" + key + "_" + segIdx.ToString(CultureInfo.InvariantCulture);
+                    cur.Kind = "SHELL";
+                    cur.Coalition = "Neutral";
+                }
+                cur.AddPoint(kt, px, pz, py);
+            }
+            if (cur != null && cur.Track.Count >= 2) { s.Tracers.Add(cur); total++; }
+        }
+        catch { }
+    }
+
+    // Разбор eventTrack-кадра BulletEventKeyframe (eventType=1): точка рождения пули
+    // (FixedPoint.globalPoint), вектор скорости и время жизни. Из этого строится
+    // прямолинейный след: старт → старт + velocity * lifeTime.
+    private static void DecodeBulletEvent(DebriefSession s, object kf, System.Reflection.BindingFlags bf)
+    {
+        try
+        {
+            float t = 0f, lifeTime = 0.5f;
+            double px = 0, py = 0, pz = 0;
+            double vx = 0, vy = 0, vz = 0;
+            bool hasPos = false, hasVel = false;
+
+            // Поля кадра лежат в самом типе и в базовых (Keyframe.t, EventKeyframe.eventType),
+            // поэтому идём по цепочке базовых типов с DeclaredOnly.
+            Type walk = kf.GetType();
+            while (walk != null && walk != typeof(object))
+            {
+                foreach (System.Reflection.FieldInfo f in walk.GetFields(bf | System.Reflection.BindingFlags.DeclaredOnly))
+                {
+                    object v = f.GetValue(kf);
+                    if (v == null) continue;
+                    if (f.FieldType == typeof(float) && f.Name.Equals("t", StringComparison.OrdinalIgnoreCase))
+                        t = (float)v;
+                    else if (f.FieldType == typeof(float) && f.Name.Equals("lifeTime", StringComparison.OrdinalIgnoreCase))
+                        lifeTime = (float)v;
+                    else if (f.FieldType.Name == "FixedPoint")
+                    {
+                        Type fpT = v.GetType();
+                        System.Reflection.FieldInfo gp = fpT.GetField("globalPoint", bf);
+                        if (gp != null)
+                        {
+                            object v3 = gp.GetValue(v);
+                            Type v3t = v3.GetType();
+                            px = Convert.ToDouble(v3t.GetField("x", bf).GetValue(v3));
+                            py = Convert.ToDouble(v3t.GetField("y", bf).GetValue(v3));
+                            pz = Convert.ToDouble(v3t.GetField("z", bf).GetValue(v3));
+                            hasPos = true;
+                        }
+                    }
+                    else if (f.FieldType.Name == "Vector3" && f.Name.Equals("velocity", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Type v3t = v.GetType();
+                        vx = Convert.ToDouble(v3t.GetField("x", bf).GetValue(v));
+                        vy = Convert.ToDouble(v3t.GetField("y", bf).GetValue(v));
+                        vz = Convert.ToDouble(v3t.GetField("z", bf).GetValue(v));
+                        hasVel = true;
+                    }
+                }
+                walk = walk.BaseType;
+            }
+            if (!hasPos) return;
+            // lifeTime у пули — МАКСИМАЛЬНОЕ время жизни (до 13 с для артиллерии),
+            // поэтому честная экстраполяция давала 14-километровый «луч» через всю
+            // карту. Для трассера рисуем первые ~1.2 с полёта: видно, откуда и куда
+            // стреляли, без мусора поверх карты.
+            double flight = lifeTime > 0.0f ? (double)lifeTime : 0.5;
+            if (flight > 1.2) flight = 1.2;
+            if (!hasVel) { vx = 0; vy = 0; vz = 0; }
+
+            DebriefTracer tr = new DebriefTracer();
+            tr.Id = "bullet_" + t.ToString("F2", CultureInfo.InvariantCulture) + "_" + px.ToString("F0", CultureInfo.InvariantCulture);
+            tr.Kind = "BULLET";
+            tr.Coalition = "Neutral";
+            tr.AddPoint(t, px, pz, py);
+            tr.AddPoint(t + flight, px + vx * flight, pz + vz * flight, py + vy * flight);
+            s.Tracers.Add(tr);
+        }
+        catch { }
     }
 
     private static void BuildNativeVtrEvents(DebriefSession s)
@@ -4007,7 +4846,7 @@ public static class DebriefEngine
         List<TacticalBeam> jamBeams = new List<TacticalBeam>();
         foreach (TacticalBeam bm in s.Beams)
             if (bm.Kind == "JAMMER") jamBeams.Add(bm);
-        jamBeams.Sort((a, b) => a.StartTime.CompareTo(b.StartTime));
+        jamBeams.Sort(DebriefOrder.CompareBeams);
 
         Dictionary<string, double> lastJamEndByActor = new Dictionary<string, double>();
         foreach (TacticalBeam jb in jamBeams)
@@ -4078,11 +4917,12 @@ public static class DebriefEngine
 
             s.Launches.Add(dl);
         }
-        s.Launches.Sort((a, b) => a.Time.CompareTo(b.Time));
+        s.Launches.Sort(DebriefOrder.CompareLaunches);
 
-        // 5. Лучи захвата для борта игрока и его ракет.
-        // Игра не пишет LockingRadar/customTracks для техники игрока, поэтому восстанавливаем
-        // их тем же видом луча (MY_LOCK) по фактам из треков: пуск + подтверждённая цель.
+        // 5. Лучи захвата для борта игрока и его ракет, ВОССТАНОВЛЕННЫЕ по фактам треков.
+        // Игра пишет LockingRadar/customTracks не для всей техники, поэтому на части реплеев
+        // родного лока у борта игрока нет. Такие лучи помечаем Derived: они участвуют в
+        // анализе (СПО/УГРОЗЫ), но НЕ рисуются на карте — там только настоящие захваты РЛС.
         foreach (DebriefLaunch dl in s.Launches)
         {
             if (dl.Side != "МОЙ" || string.IsNullOrEmpty(dl.TargetName)) continue;
@@ -4111,7 +4951,10 @@ public static class DebriefEngine
             DebriefSample t0 = tgtEnt.GetStateAt(mslEnt.FirstTime);
             if (t0 == null) continue;
 
-            // Луч от ракеты к цели — на всё время её полёта
+            // Луч от ракеты к цели — на всё время её полёта.
+            // Метка типа берётся из справочника MissileGuidance по имени ракеты: тип наведения —
+            // свойство самой ракеты и от того, записан ли луч радаром, не зависит.
+            // Если тип не подтверждён — метки нет (см. правило в MissileGuidance).
             s.Beams.Add(new TacticalBeam
             {
                 StartTime = mslEnt.FirstTime,
@@ -4119,12 +4962,14 @@ public static class DebriefEngine
                 Kind = "MY_LOCK",
                 FromId = mslEnt.Id,
                 ToId = tgtEnt.Id,
-                FromName = (mslEnt.Type == "Missile" ? "[АРЛ] " : "") + mslEnt.Name,
+                FromName = MissileGuidance.LabelFor(mslEnt.Name),
                 ToName = tgtEnt.Name,
                 FromX = m0.X,
                 FromY = m0.Y,
                 ToX = t0.X,
-                ToY = t0.Y
+                ToY = t0.Y,
+                IsMissileSource = mslEnt.Type == "Missile",
+                Derived = true
             });
 
             // Луч от борта игрока к цели — момент пуска
@@ -4151,18 +4996,17 @@ public static class DebriefEngine
                             FromX = o0.X,
                             FromY = o0.Y,
                             ToX = t0.X,
-                            ToY = t0.Y
+                            ToY = t0.Y,
+                            Derived = true
                         });
                     }
                 }
             }
         }
 
-        // 6. Универсальный fallback лучей захвата.
-        // Игра пишет LockingRadar/customTracks не для всей техники: в части реплеев вообще нет
-        // треков для АРЛ/ПКР/ПРР (ASM-66, BSM-66, RIM-67B, HARM, ...) и для наземных/надводных РЛС.
-        // Восстанавливаем недостающие лучи по кинематике треков — это не зависит от типа техники,
-        // стороны конфликта и версии игры.
+        // 6. Восстановление недостающих лучей захвата для техники без родных customTracks.
+        // Как и в секции 5, всё восстановленное помечается Derived: анализ отчёта (СПО/УГРОЗЫ,
+        // счётчики пусков) их видит, а карта рисует только лучи, записанные радаром.
         SynthesizeMissingLockBeams(s);
 
         // 7. УГРОЗЫ и предупреждения СПО строим ПОСЛЕ того, как собраны ВСЕ лучи
@@ -4188,14 +5032,17 @@ public static class DebriefEngine
             if (tgt == null || !tgt.IsPlayer) continue;
             if (!rwrSpikeTargets.Add(bm.ToId + "|" + bm.StartTime.ToString("F0"))) continue;
 
+            // Метку типа здесь снимаем: событие СПО — про РАДИОЛОКАЦИОННОЕ облучение, и вписать
+            // в него «[ИК] FIM-92» было бы противоречием (ИК ГСН ничего не излучает).
+            string rwrSource = MissileGuidance.StripTag(bm.FromName);
             s.RwrSpikesCount++;
             s.Events.Add(new TacticalEvent
             {
                 Time = bm.StartTime,
                 Kind = "RWR",
                 Severity = "WARNING",
-                Title = string.Format("СПО (RWR): захват вашего борта — {0}", bm.FromName),
-                Description = string.Format("Радар/ГСН противника ({0}) взял ваш борт на сопровождение. Цель: {1}.", bm.FromName, bm.ToName),
+                Title = string.Format("СПО (RWR): захват вашего борта — {0}", rwrSource),
+                Description = string.Format("Радар/ГСН противника ({0}) взял ваш борт на сопровождение. Цель: {1}.", rwrSource, bm.ToName),
                 WorldX = bm.FromX,
                 WorldY = bm.FromY
             });
@@ -4475,26 +5322,35 @@ public static class DebriefEngine
         if (b == null && dst.Track.Count > 0) b = dst.Track[0];
         if (a == null || b == null) return;
 
-        s.Beams.Add(new TacticalBeam
-        {
-            StartTime = t0,
-            EndTime = t1,
-            Kind = kind,
-            FromId = src.Id,
-            ToId = dst.Id,
-            FromName = string.IsNullOrEmpty(fromLabel) ? src.Name : fromLabel,
-            ToName = dst.Name,
-            FromX = a.X,
-            FromY = a.Y,
-            ToX = b.X,
-            ToY = b.Y
-        });
+        // Луч от ракеты к цели — на всё время её полёта.
+            // Метка типа берётся из справочника MissileGuidance по имени ракеты: тип наведения —
+            // свойство самой ракеты и от того, записан ли луч радаром, не зависит.
+            // Если тип не подтверждён — метки нет (см. правило в MissileGuidance).
+            bool srcIsMissile = src.Type == "Missile";
+            s.Beams.Add(new TacticalBeam
+            {
+                StartTime = t0,
+                EndTime = t1,
+                Kind = kind,
+                FromId = src.Id,
+                ToId = dst.Id,
+                FromName = srcIsMissile ? MissileGuidance.LabelFor(string.IsNullOrEmpty(fromLabel) ? src.Name : fromLabel) : (string.IsNullOrEmpty(fromLabel) ? src.Name : fromLabel),
+                ToName = dst.Name,
+                FromX = a.X,
+                FromY = a.Y,
+                ToX = b.X,
+                ToY = b.Y,
+                IsMissileSource = srcIsMissile,
+                Derived = true    // восстановлен по фактам пуска/попадания, а не из записи РЛС
+            });
     }
 
     // Цель ракеты берётся ТОЛЬКО из авторитетных источников реплея — см. FindLauncherLockTarget
     // (родной лок носителя в момент пуска) и FindConfirmedHitTarget (подтверждённое попадание).
     // Прежние кинематические догадки (ближайший враг в конце трека / минимальное сближение /
     // продолжение курса) удалены: они и давали пунктиры, нацеленные не в ту цель.
+    // ВАЖНО: эти восстановленные лучи помечаются Derived — карта их не рисует, они нужны
+    // только анализу отчёта (СПО/УГРОЗЫ).
 
     // =====================================================================
 
@@ -4515,6 +5371,7 @@ public static class DebriefEngine
         //   (б) подтверждённое попадание (трек цели оборвался точно в конце трека ракеты).
         // Кинематические догадки («ближайший по курсу/дальности») убраны — они и давали
         // пунктиры, нацеленные не в ту цель.
+        // Все лучи этой секции — Derived: они не рисуются на карте, только для анализа.
         foreach (DebriefEntity msl in s.Entities)
         {
             if (msl.Type != "Missile" || msl.Track.Count < 2) continue;
@@ -4525,7 +5382,8 @@ public static class DebriefEngine
             if (tgt == null) tgt = FindConfirmedHitTarget(s, msl);
             if (tgt == null) continue;
 
-            AddSyntheticBeam(s, msl, tgt, msl.FirstTime, msl.LastTime, BeamKindFor(msl), "[АРЛ] " + msl.Name);
+            // Метку типа наведения ставит AddSyntheticBeam по справочнику MissileGuidance.
+            AddSyntheticBeam(s, msl, tgt, msl.FirstTime, msl.LastTime, BeamKindFor(msl), msl.Name);
             existingFrom.Add(msl.Id);
 
             // Подсветка цели наземным/надводным носителем (ЗРК/корабль) — только если этот носитель
@@ -4854,6 +5712,9 @@ public static class DebriefEngine
 
                 if (s.TerrainBitmap != null) s.TerrainBitmap.Dispose();
                 s.TerrainBitmap = bmp;
+                // Оттенок глубокой воды из палитры ниже (elev < 0.025): им же
+                // заливается бесконечный океан вокруг тайла, иначе по краю виден шов.
+                s.WaterColor = Color.FromArgb(255, 10, 25, 40);
                 // Границы карты (Map*) не меняем: heightmap может покрывать только её часть,
                 // а границы карты определяются по всем объектам боя.
                 s.TerrainMinX = bestMinX;
@@ -5720,19 +6581,24 @@ public static class DebriefEngine
                     " beams=" + sess.Beams.Count + " launches=" + sess.Launches.Count);
 
                 // Диагностика лучей: вид, кто -> кого, окно времени. Для сверки с customTracks.
+                // Метка DERIVED = луч восстановлен по пуску/попаданию и на карте НЕ рисуется.
                 sb.AppendLine("\r\n=== BEAMS (B;Kind;From -> To;t0..t1) ===");
                 Dictionary<string, int> beamKinds = new Dictionary<string, int>();
+                int drawnBeams = 0, derivedBeams = 0;
                 foreach (TacticalBeam bm in sess.Beams)
                 {
                     string k = bm.Kind ?? "?";
                     if (!beamKinds.ContainsKey(k)) beamKinds[k] = 0;
                     beamKinds[k]++;
+                    if (bm.Derived) derivedBeams++; else drawnBeams++;
                     sb.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "B;{0};{1} -> {2};{3:F1}..{4:F1}", k, bm.FromName ?? "?", bm.ToName ?? "?", bm.StartTime, bm.EndTime));
+                        "B;{0};{1} -> {2};{3:F1}..{4:F1}{5}", k, bm.FromName ?? "?", bm.ToName ?? "?", bm.StartTime, bm.EndTime,
+                        bm.Derived ? ";DERIVED" : ""));
                 }
                 sb.Append("BEAMKINDS: ");
                 foreach (KeyValuePair<string, int> kv in beamKinds) sb.Append(kv.Key + "=" + kv.Value + "  ");
                 sb.AppendLine();
+                sb.AppendLine("BEAMS_DRAWN=" + drawnBeams + " BEAMS_DERIVED=" + derivedBeams);
             }
             else sb.AppendLine("LoadSession returned null");
         }

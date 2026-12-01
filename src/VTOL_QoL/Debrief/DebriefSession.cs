@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -87,6 +87,35 @@ public class DebriefSession
     public List<DebriefExplosion> Explosions = new List<DebriefExplosion>();
     public List<DebriefFlare> Flares = new List<DebriefFlare>();
     public List<DebriefLaunch> Launches = new List<DebriefLaunch>();
+    // Трассы пушечного огня (пули/снаряды) из customTracks и eventTrack .vtr.
+    // Прежний парсер их выбрасывал, поэтому в файле они были, а на карте — нет.
+    public List<DebriefTracer> Tracers = new List<DebriefTracer>();
+    // Погода вылета. В самом повторе её НЕТ: ветер, время суток и пресет записаны
+    // только в файле сценария (.vts/.vtsb), который игра хранит отдельно от повтора.
+    // Поэтому поля заполняются, лишь когда сценарий нашёлся по scenarioID из info.cfg.
+    // Неизвестные значения остаются отрицательными — по ним интерфейс отличает
+    // «погода не найдена» от «ветер 0 м/с».
+    public bool WeatherKnown;
+    public string WeatherSource = "";        // путь к файлу сценария, откуда взята погода
+    public string WeatherPresetName = "";    // имя пресета, если сценарий его задаёт
+    public int WeatherPresetId = -1;         // defaultWeather: id пресета из набора игры
+    public double WindDirDeg;                // метеорологическое направление: ОТКУДА дует
+    public double WindSpeedMs;
+    public double WindGustMs;                // windGusts
+    public double WindVariationMs;           // windVariation
+    public double WeatherCloudiness = -1.0;  // 0..1 — только у пресета, заданного сценарием
+    public double WeatherPrecipitation = -1.0;
+    public double WeatherFogDensity = -1.0;
+    public double WeatherLightningChance = -1.0;
+    public double TimeOfDayHour = -1.0;      // customTimeOfDay, часы от полуночи
+    public string EnvName = "";              // day / morning / evening / night
+    public string ScenarioStamp = "";        // «14.06.2025» — месяц/день/год из сценария
+
+    // Цвет открытой воды на подложке карты. За краем heightmap рисуется
+    // бесконечный океан, и он должен совпадать с водой НА карте, иначе виден шов
+    // по границе тайла. Строители рельефа записывают сюда свой «морской» оттенок.
+    public Color WaterColor = Color.FromArgb(255, 10, 25, 40);
+
     // Точные пиковые значения полёта игрока (из velocity/rotation штатного реплея)
     public double PlayerMaxG = 0.0;
     public double PlayerMaxGTime = 0.0;

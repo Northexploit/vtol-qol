@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -25,5 +25,9 @@ public class TacticalEvent
     public double SpeedKmh = double.NaN;   // скорость в момент события
     public double DistanceM = double.NaN;  // дистанция до угрозы/цели
     public string Category = "";           // "THREAT", "MISTAKE", "SUCCESS", "INFO" — для фильтров хронологии
+    // Причина гибели из штатного FlightLogs\*.txt (explosion / Bullet Impact /
+    // Destroyed by event action. / столкновение с рельефом / перегрузка G).
+    // В .vtr и Player.log этой информации нет — только в файлах полётного лога.
+    public string Cause = "";
 }
 

@@ -10,10 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 
 public static class FbxLoader
@@ -60,15 +57,93 @@ public static class FbxLoader
         return null;
     }
 
+    // Кэш разобранных моделей. Разбор вшитого FBX (4,6 МБ у AH-94 … 15,3 МБ у T-55)
+    // занимает 0,5-0,7 с и раньше повторялся на каждый клик по «UV слой»/«Flip Y» и
+    // на каждую смену борта — окно подвисало (находка 2 аудита). Ключ включает флаги
+    // разбора (они запекаются в геометрию на этапе разбора) и время записи файла,
+    // чтобы подменённый .fbx не отдавался из кэша.
+    private static readonly Dictionary<string, FbxMeshData> meshCache = new Dictionary<string, FbxMeshData>();
+    private static readonly List<string> meshCacheOrder = new List<string>(); // порядок вставки, для вытеснения
+    private const int MeshCacheLimit = 2;
+
     public static FbxMeshData Load(string path)
     {
+        string key = BuildCacheKey(path);
+        lock (meshCache)
+        {
+            FbxMeshData cached;
+            // Из кэша отдаём КОПИЮ: окно нормализует вершины и раскладывает огни
+            // на месте, и без копии второй проход сжал бы модель ещё раз.
+            if (meshCache.TryGetValue(key, out cached)) return CloneMesh(cached);
+        }
+
         byte[] data = File.ReadAllBytes(path);
         if (data.Length > 23 && Encoding.ASCII.GetString(data, 0, 18) == "Kaydara FBX Binary")
         {
-            try { return LoadBinary(data); }
+            try
+            {
+                FbxMeshData parsed = LoadBinary(data);
+                if (parsed != null) StoreInCache(key, parsed);
+                return parsed == null ? null : CloneMesh(parsed);
+            }
             catch (Exception ex) { AppLogger.Error("FBX", Path.GetFileName(path), ex); return null; }
         }
         return null;
+    }
+
+    // Сброс кэша: окно 3D-просмотра зовёт его при закрытии, чтобы разобранные
+    // модели (каждая — до нескольких десятков МБ в объектах) не висели в статике
+    // до конца работы программы (находка 16 аудита).
+    public static void ClearCache()
+    {
+        lock (meshCache)
+        {
+            meshCache.Clear();
+            meshCacheOrder.Clear();
+        }
+    }
+
+    private static string BuildCacheKey(string path)
+    {
+        long ticks = 0;
+        try { ticks = File.GetLastWriteTimeUtc(path).Ticks; } catch { }
+        return path + "|" + ticks + "|" + (UseSecondUV ? "uv2" : "uv1") + "|" + (FlipUVY ? "flipy" : "flipn");
+    }
+
+    private static void StoreInCache(string key, FbxMeshData mesh)
+    {
+        lock (meshCache)
+        {
+            if (meshCache.ContainsKey(key)) return;
+            // Кэш маленький и с вытеснением: держим не больше двух разборов.
+            while (meshCacheOrder.Count >= MeshCacheLimit)
+            {
+                string oldest = meshCacheOrder[0];
+                meshCacheOrder.RemoveAt(0);
+                meshCache.Remove(oldest);
+            }
+            meshCache[key] = mesh;
+            meshCacheOrder.Add(key);
+        }
+    }
+
+    private static FbxMeshData CloneMesh(FbxMeshData src)
+    {
+        FbxMeshData copy = new FbxMeshData();
+        CopySubMesh(src.Body, copy.Body);
+        CopySubMesh(src.Details, copy.Details);
+        CopySubMesh(src.Glass, copy.Glass);
+        for (int i = 0; i < src.Lights.Count; i++)
+            copy.Lights.Add(new FbxLightMarker { Kind = src.Lights[i].Kind, Position = src.Lights[i].Position });
+        return copy;
+    }
+
+    private static void CopySubMesh(FbxSubMesh src, FbxSubMesh dst)
+    {
+        if (src == null || dst == null) return;
+        dst.Vertices.AddRange(src.Vertices);
+        dst.Indices.AddRange(src.Indices);
+        dst.UVs.AddRange(src.UVs);
     }
 
     private static FbxMeshData LoadBinary(byte[] data)
@@ -80,7 +155,7 @@ public static class FbxLoader
         List<FbxNode> topNodes = new List<FbxNode>();
         while (pos < data.Length - 4)
         {
-            FbxNode n = ReadNode(data, ref pos, is64);
+            FbxNode n = ReadNode(data, ref pos, is64, 0);
             if (n == null) break;
             topNodes.Add(n);
         }
@@ -170,6 +245,16 @@ public static class FbxLoader
         return false;
     }
 
+    // Отладочные строки разбора пишутся только при SettingsManager VerboseFbx=1.
+    // AppLogger.Log синхронный (lock + File.AppendAllText), а вызывался он в горячих
+    // циклах — на каждую деталь и на каждый маркер огня: за один разбор модели в
+    // app_debug.log уходило ~900 строк, и всё это повторялось на каждый клик по
+    // «UV слой»/«Flip Y» (находка 13 аудита).
+    private static bool FbxVerboseLog()
+    {
+        return SettingsManager.Get("VerboseFbx", "0") == "1";
+    }
+
     private static FbxMeshData AssembleFullMesh(
         Dictionary<long, FbxGeomPart> geoms,
         Dictionary<long, FbxModelTransform> models,
@@ -256,13 +341,17 @@ public static class FbxLoader
                 minX, minY, minZ, maxX, maxY, maxZ);
             if (seenGeometrySignatures.Contains(sig))
             {
-                if (ContainsAny(fullTag, "T-55") && ContainsAny(fullTag, "flap", "wing", "body", "airbrake"))
+                if (FbxVerboseLog() && ContainsAny(fullTag, "T-55") && ContainsAny(fullTag, "flap", "wing", "body", "airbrake"))
                     AppLogger.Log("T55_DUP", string.Format("Self='{0}', Verts={1}, Tag='{2}'", selfName.Trim(), part.RawVerts.Count, fullTag.Trim()));
                 continue;
             }
             seenGeometrySignatures.Add(sig);
 
-            if (ContainsAny(fullTag, "EF-24", "ef24", "ew"))
+            // Отладка по деталям EF-24G: фильтр "ew" был слишком широк — он совпадал с
+            // именами EWIndicator_*, и разбор FA-26B писал строки EF24_PART. Теперь
+            // берём границы, по которым видно именно EF-24G (файл, материал, детали
+            // "ew..."), и только при VerboseFbx=1 (находка 13 аудита).
+            if (FbxVerboseLog() && ContainsAny(fullTag, "EF-24", "ef24", "mat_ew", "ewCanopy", "ew_"))
                 AppLogger.Log("EF24_PART", string.Format("Self='{0}' | Verts={1} | BBox=({2:F1},{3:F1},{4:F1})..({5:F1},{6:F1},{7:F1}) | Tag='{8}'",
                     selfName.Trim(), part.RawVerts.Count, minX, minY, minZ, maxX, maxY, maxZ, fullTag.Trim()));
 
@@ -402,6 +491,17 @@ public static class FbxLoader
     {
         if (part.RawUVs.Count == 0) return new System.Windows.Point(0, 0);
 
+        // "AllSame": вся геометрия детали ссылается на одну UV-координату. Раньше
+        // такой тип разметки обрабатывался по умолчанию как ByPolygonVertex: индекс
+        // угла уходил в UVIndices (там один элемент) — деталь получала цвет одной
+        // точки текстуры или (0,0) (находка 14 аудита).
+        if (part.UVMapping == "AllSame")
+        {
+            int sameIdx = part.UVIndices.Count > 0 ? part.UVIndices[0] : 0;
+            if (sameIdx >= 0 && sameIdx < part.RawUVs.Count) return part.RawUVs[sameIdx];
+            return part.RawUVs[0];
+        }
+
         int lookup = (part.UVMapping == "ByVertice") ? vertIdx : cornerIdx;
         if (part.UVIndices.Count == 0 && part.RawUVs.Count == part.RawVerts.Count)
             lookup = vertIdx;
@@ -540,8 +640,13 @@ private static FbxNode FindChild(List<FbxNode> nodes, string name)
     return null;
 }
 
-private static FbxNode ReadNode(byte[] data, ref int pos, bool is64)
+private static FbxNode ReadNode(byte[] data, ref int pos, bool is64, int depth)
 {
+    // Ограничение глубины: у испорченного файла endOffset может быть заведомо
+    // больше, чем нужно узлу, и рекурсия уходит в тысячи уровней. StackOverflow в
+    // .NET Framework не перехватывается try/catch и убивает процесс целиком,
+    // поэтому обрываем разбор обычным исключением (находка 15 аудита).
+    if (depth > 64) throw new Exception("Слишком глубокая вложенность FBX");
     long endOffset, numProps, propListLen;
     if (is64)
     {
@@ -563,7 +668,7 @@ private static FbxNode ReadNode(byte[] data, ref int pos, bool is64)
     for (int i = 0; i < numProps; i++) node.Properties.Add(ReadProperty(data, ref pos));
     while (pos < endOffset)
     {
-        FbxNode child = ReadNode(data, ref pos, is64);
+        FbxNode child = ReadNode(data, ref pos, is64, depth + 1);
         if (child == null) break;
         node.Children.Add(child);
     }

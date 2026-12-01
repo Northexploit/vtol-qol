@@ -1,0 +1,81 @@
+<ui:ChromeWindow x:Class="VtolQol.Ui.ServerBrowserWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="VTOL QoL — Публичные серверы (Steam Matchmaking)"
+                 Caption="ПУБЛИЧНЫЕ СЕРВЕРЫ VTOL VR"
+                 Width="1020" Height="628"
+                 MinWidth="860" MinHeight="468"
+                 ShowMaximize="True"
+                 ResizeMode="CanResize"
+                 WindowStartupLocation="CenterOwner">
+
+    <!-- ПОРТРЕТ ServerBrowserForm (1020x600 клиента + 28 шапки).
+         Сверху заголовок, панель поиска (баннер сети, поиск, «скрыть полные»,
+         сводка), таблица лобби и ряд кнопок внизу. -->
+
+    <Grid Margin="20,10,20,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+
+        <!-- панель поиска и сетевой диагностики -->
+        <ui:GlassCard Grid.Row="1" Margin="0,0,0,0"
+                      Padding="14,34,14,12"
+                      DrawTitle="True" SectionTitle="ПОИСК И СЕТЕВАЯ ДИАГНОСТИКА">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock x:Name="lblNetBanner" Grid.Row="0" Grid.ColumnSpan="4"
+                           Text="Проверка HTTPS-доступности и сетевых адаптеров..."
+                           FontFamily="{x:Static ui:UiTheme.MonoFamily}"
+                           FontWeight="Bold"
+                           Foreground="{x:Static ui:UiTheme.CyanBrush}"
+                           TextTrimming="CharacterEllipsis" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="Поиск:" Margin="0,6,0,0"
+                           VerticalAlignment="Center"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}" />
+                <ui:UiTextBox x:Name="txtFilter" Grid.Row="1" Grid.Column="1" Width="230" Height="26"
+                              Margin="6,6,0,0" Placeholder="название или миссия…" />
+                <ui:ThemeCheck x:Name="chkHideFull" Grid.Row="1" Grid.Column="2" Content="Скрыть полные"
+                               Width="140" Height="22" Margin="10,6,0,0" VerticalAlignment="Center" />
+                <TextBlock x:Name="lblSummary" Grid.Row="1" Grid.Column="3" Text="Загрузка..."
+                           Margin="10,6,0,0" VerticalAlignment="Center"
+                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
+                           FontFamily="{x:Static ui:UiTheme.MonoFamily}"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}" />
+            </Grid>
+        </ui:GlassCard>
+
+        <ui:UiTable x:Name="lvServers" Grid.Row="2" Margin="0,8,0,0" />
+
+        <Grid Grid.Row="3" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <ui:GlowButton x:Name="btnRefresh" Grid.Column="0" Content="Обновить список"
+                           Kind="Ghost" Width="175" Height="32" />
+            <ui:GlowButton x:Name="btnRelayTest" Grid.Column="1" Content="Тест P2P / VPN"
+                           Kind="Ghost" Width="175" Height="32" Margin="10,0,0,0" />
+            <ui:GlowButton x:Name="btnClose" Grid.Column="3" Content="Закрыть"
+                           Kind="Ghost" Width="130" Height="32" />
+        </Grid>
+    </Grid>
+</ui:ChromeWindow>

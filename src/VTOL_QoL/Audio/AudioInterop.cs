@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -10,10 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 
 public static class AudioInterop
@@ -63,34 +60,45 @@ public static class AudioInterop
     public static string GetDefaultDeviceId(EDataFlow flow, ERole role)
     {
         IMMDeviceEnumerator enumerator = null;
+        IMMDevice dev = null;
         try
         {
             enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-            IMMDevice dev;
             int hr = enumerator.GetDefaultAudioEndpoint(flow, role, out dev);
             if (hr != 0 || dev == null) return null;
             string id;
             dev.GetId(out id);
-            Marshal.ReleaseComObject(dev);
             return id;
         }
         catch { return null; }
-        finally { if (enumerator != null) Marshal.ReleaseComObject(enumerator); }
+        finally
+        {
+            // Устройство освобождаем здесь же: при исключении в GetId оно раньше
+            // оставалось жить до финализатора (утечка на каждой смене аудио).
+            if (dev != null) { try { Marshal.ReleaseComObject(dev); } catch { } }
+            if (enumerator != null) { try { Marshal.ReleaseComObject(enumerator); } catch { } }
+        }
     }
 
     public static bool SetDefaultDevice(string deviceId)
     {
         if (string.IsNullOrEmpty(deviceId)) return false;
+        IPolicyConfig pc = null;
         try
         {
-            IPolicyConfig pc = (IPolicyConfig)new PolicyConfigClient();
+            pc = (IPolicyConfig)new PolicyConfigClient();
             pc.SetDefaultEndpoint(deviceId, ERole.eConsole);
             pc.SetDefaultEndpoint(deviceId, ERole.eMultimedia);
             pc.SetDefaultEndpoint(deviceId, ERole.eCommunications);
-            Marshal.ReleaseComObject(pc);
             return true;
         }
         catch { return false; }
+        finally
+        {
+            // Освобождаем в finally: исключение на первом же SetDefaultEndpoint
+            // раньше оставляло COM-объект жить до финализатора.
+            if (pc != null) { try { Marshal.ReleaseComObject(pc); } catch { } }
+        }
     }
 
     public static AudioDeviceInfo? AutoDetectVr(List<AudioDeviceInfo> devices)

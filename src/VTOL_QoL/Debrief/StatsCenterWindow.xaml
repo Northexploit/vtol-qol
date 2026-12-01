@@ -1,0 +1,82 @@
+<ui:ChromeWindow x:Class="VtolQol.Ui.StatsCenterWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="VTOL QoL — Центр статистики"
+                 Caption="ЦЕНТР СТАТИСТИКИ"
+                 Width="900" Height="640"
+                 MinWidth="720" MinHeight="520"
+                 ShowMaximize="True"
+                 ResizeMode="CanResize"
+                 WindowStartupLocation="CenterOwner">
+
+    <!-- ПОРТРЕТ StatsCenterForm: тулбар, таблица вылетов и диаграмма.
+         Высота диаграммы меняется мышью за разделитель — раньше она была
+         жёстко 178 px и на большом окне выглядела приплюснутой. -->
+
+    <Grid Margin="12,6,12,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" MinHeight="140" />
+            <RowDefinition Height="7" />
+            <RowDefinition Height="210" MinHeight="120" />
+        </Grid.RowDefinitions>
+
+        <ui:GlassCard Grid.Row="0" Padding="12,8" Margin="0,0,0,6">
+            <!-- Две строки: сверху тулбар, снизу статус. Раньше статус стоял
+                 седьмой колонкой и на минимальной ширине схлопывался в 9 px,
+                 уезжая за границу карточки. -->
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ui:GlowButton x:Name="btnRecalc" Grid.Column="0" Content="Пересчитать"
+                               Kind="Glow" Width="158" Height="30" />
+                <ui:ThemeCheck x:Name="chkNative" Grid.Column="1" Content="нативные .vtr"
+                               Width="120" Height="22" VerticalAlignment="Center" Margin="8,0,0,0" />
+                <ui:UiDropDown x:Name="cmbView" Grid.Column="2" Width="140" Height="26"
+                               VerticalAlignment="Center" Margin="8,0,0,0" />
+                <ui:GlowButton x:Name="btnCopy" Grid.Column="3" Content="В буфер"
+                               Kind="Ghost" Width="108" Height="30" Margin="8,0,0,0" />
+                <ui:GlowButton x:Name="btnCsv" Grid.Column="4" Content="CSV"
+                               Kind="Quiet" Width="80" Height="30" Margin="8,0,0,0" />
+                <ui:GlowButton x:Name="btnHtml" Grid.Column="5" Content="HTML"
+                               Kind="Quiet" Width="84" Height="30" Margin="8,0,0,0" />
+
+                <TextBlock x:Name="lblStatus" Grid.Row="1" Text="Готово."
+                           HorizontalAlignment="Left" VerticalAlignment="Center"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextMuteBrush}"
+                           TextTrimming="CharacterEllipsis" Margin="2,6,0,0" />
+            </Grid>
+        </ui:GlassCard>
+
+        <ui:GlassCard Grid.Row="1" Margin="0,0,0,6"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="ВЫЛЕТЫ">
+            <ui:UiTable x:Name="lv" />
+        </ui:GlassCard>
+
+        <!-- Тяните за эту полоску: высота диаграммы меняется мышью. -->
+        <GridSplitter Grid.Row="2" Height="7" HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch" Background="Transparent"
+                      ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
+                      Cursor="SizeNS" />
+
+        <ui:GlassCard Grid.Row="3"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="РАСПРЕДЕЛЕНИЕ">
+            <ui:BarChartControl x:Name="chart" />
+        </ui:GlassCard>
+    </Grid>
+</ui:ChromeWindow>

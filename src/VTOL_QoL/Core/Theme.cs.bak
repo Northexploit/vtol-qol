@@ -1,0 +1,1001 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Windows.Forms;
+
+// =========================================================================
+// === ЕДИНЫЙ ДИЗАЙН-ЯЗЫК ПРОГРАММЫ (GLASS / DARK) =========================
+// =========================================================================
+// Здесь только визуальные примитивы: токены (цвета, шрифты, отступы),
+// отрисовка «стеклянных» карточек и набор контролов с собственным Painт'ом.
+// Формы НЕ задают цвета литералами — они берут их отсюда.
+//
+// Диалект: C# 5 (csc из Framework 4.0.30319) — без ?., $"...", nameof,
+// expression-bodied членов и out var.
+public static class Theme
+{
+    // ---------- палитра ----------
+    public static readonly Color BgDeep = Color.FromArgb(14, 11, 8);
+    public static readonly Color BgBase = Color.FromArgb(20, 16, 12);
+    public static readonly Color BgLift = Color.FromArgb(27, 22, 17);
+
+    // «Стекло»: полупрозрачные заливки поверх фона
+    public static readonly Color Glass = Color.FromArgb(38, 31, 24);
+    public static readonly Color GlassHi = Color.FromArgb(50, 41, 31);
+    public static readonly Color GlassLo = Color.FromArgb(29, 24, 18);
+
+    public static readonly Color Border = Color.FromArgb(62, 52, 40);
+    public static readonly Color BorderHi = Color.FromArgb(110, 92, 70);
+
+    public static readonly Color Accent = Color.FromArgb(255, 176, 48);       // зелёный
+    public static readonly Color AccentDim = Color.FromArgb(190, 124, 28);
+    public static readonly Color AccentSoft = Color.FromArgb(58, 42, 20);
+    public static readonly Color Cyan = Color.FromArgb(120, 200, 220);
+    public static readonly Color Warn = Color.FromArgb(255, 210, 120);
+    public static readonly Color Danger = Color.FromArgb(255, 120, 96);
+    public static readonly Color Purple = Color.FromArgb(196, 150, 235);
+
+    public static readonly Color Text = Color.FromArgb(246, 238, 226);
+    public static readonly Color TextDim = Color.FromArgb(190, 176, 158);
+    public static readonly Color TextMute = Color.FromArgb(134, 122, 106);
+
+    // ---------- метрики ----------
+    public const int R = 10;        // радиус карточек
+    public const int RSm = 7;       // радиус кнопок/полей
+    public const int Pad = 14;      // внутренний отступ карточки
+    public const int Gap = 10;      // зазор между блоками
+    public const int RowH = 30;     // высота строки списка
+    public const int HeadH = 26;    // высота заголовка таблицы
+
+    // ---------- шрифты (кэш) ----------
+    private static readonly Dictionary<string, Font> fontCache = new Dictionary<string, Font>();
+
+    public static Font F(string family, float size, FontStyle style)
+    {
+        string key = family + "|" + size.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + (int)style;
+        Font f;
+        if (!fontCache.TryGetValue(key, out f))
+        {
+            try { f = new Font(family, size, style); }
+            catch { f = new Font(FontFamily.GenericSansSerif, size, style); }
+            fontCache[key] = f;
+        }
+        return f;
+    }
+
+    public static Font Title { get { return F("Segoe UI Semibold", 12.5f, FontStyle.Regular); } }
+    public static Font Subtitle { get { return F("Segoe UI", 9.5f, FontStyle.Regular); } }
+    public static Font UI { get { return F("Segoe UI", 9f, FontStyle.Regular); } }
+    public static Font UIBold { get { return F("Segoe UI Semibold", 9f, FontStyle.Regular); } }
+    public static Font Small { get { return F("Segoe UI", 8f, FontStyle.Regular); } }
+    public static Font Mono { get { return F("Consolas", 9f, FontStyle.Regular); } }
+    public static Font MonoSmall { get { return F("Consolas", 8f, FontStyle.Regular); } }
+
+    // ---------- геометрия ----------
+    public static GraphicsPath RoundPath(Rectangle r, int rad)
+    {
+        GraphicsPath p = new GraphicsPath();
+        int d = Math.Max(1, Math.Min(rad * 2, Math.Min(r.Width, r.Height)));
+        if (d <= 2)
+        {
+            p.AddRectangle(r);
+            return p;
+        }
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static void FillRound(Graphics g, Rectangle r, int rad, Color c)
+    {
+        if (r.Width <= 0 || r.Height <= 0) return;
+        using (GraphicsPath p = RoundPath(r, rad))
+        using (SolidBrush b = new SolidBrush(c))
+            g.FillPath(b, p);
+    }
+
+    public static void FillRoundV(Graphics g, Rectangle r, int rad, Color top, Color bottom)
+    {
+        if (r.Width <= 0 || r.Height <= 0) return;
+        using (GraphicsPath p = RoundPath(r, rad))
+        using (LinearGradientBrush b = new LinearGradientBrush(
+            new Rectangle(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height + 1)), top, bottom, 90f))
+            g.FillPath(b, p);
+    }
+
+    public static void StrokeRound(Graphics g, Rectangle r, int rad, Color c, float width)
+    {
+        if (r.Width <= 0 || r.Height <= 0) return;
+        using (GraphicsPath p = RoundPath(r, rad))
+        using (Pen pen = new Pen(c, width))
+            g.DrawPath(pen, p);
+    }
+
+    public static Color Blend(Color a, Color b, double t)
+    {
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        return Color.FromArgb(
+            (int)(a.A + (b.A - a.A) * t),
+            (int)(a.R + (b.R - a.R) * t),
+            (int)(a.G + (b.G - a.G) * t),
+            (int)(a.B + (b.B - a.B) * t));
+    }
+
+    public static Color Alpha(Color c, int a)
+    {
+        return Color.FromArgb(Math.Max(0, Math.Min(255, a)), c.R, c.G, c.B);
+    }
+
+    // Мягкая тень под карточкой (несколько концентрических полупрозрачных контуров).
+    public static void Shadow(Graphics g, Rectangle r, int rad, int spread)
+    {
+        for (int i = spread; i >= 1; i--)
+        {
+            int a = (int)(26.0 * (spread - i + 1) / spread);
+            Rectangle rr = new Rectangle(r.X - i, r.Y - i + 1, r.Width + i * 2, r.Height + i * 2);
+            FillRound(g, rr, rad + i, Color.FromArgb(a, 0, 0, 0));
+        }
+    }
+
+    // Стеклянная карточка: тень, полупрозрачная заливка с лёгким градиентом, тонкая рамка.
+    public static void Card(Graphics g, Rectangle r, bool hover, Color accent, int rad)
+    {
+        // Обводка и блик рисуются ОТДЕЛЬНО от заливки: прозрачные дети просят
+        // у родителя только фон (OnPaintBackground), поэтому текст карточки
+        // больше не «просвечивает» сквозь кнопки и подписи.
+        StrokeRound(g, r, rad, hover ? BorderHi : Border, 1f);
+
+        Rectangle hi = new Rectangle(r.X + rad / 2, r.Y + 1, Math.Max(1, r.Width - rad), 1);
+        using (LinearGradientBrush lb = new LinearGradientBrush(
+            new Rectangle(hi.X, hi.Y, Math.Max(1, hi.Width), 2),
+            Alpha(accent, 90), Alpha(accent, 0), 0f))
+            g.FillRectangle(lb, hi);
+    }
+
+    // Только заливка карточки (тень + градиент). Годится для OnPaintBackground.
+    public static void CardFill(Graphics g, Rectangle r, bool hover, int rad)
+    {
+        Shadow(g, r, rad, 5);
+        FillRoundV(g, r, rad,
+            hover ? Blend(GlassHi, BgBase, 0.12) : Glass,
+            hover ? Blend(Glass, BgBase, 0.30) : GlassLo);
+    }
+
+    public static void CardFill(Graphics g, Rectangle r, bool hover)
+    {
+        CardFill(g, r, hover, R);
+    }
+
+    public static void Card(Graphics g, Rectangle r, bool hover, Color accent)
+    {
+        Card(g, r, hover, accent, R);
+    }
+
+    // Заголовок секции внутри карточки: акцентная черта + подпись капсом.
+    public static int DrawSectionTitle(Graphics g, string text, int x, int y, Color accent)
+    {
+        using (SolidBrush ab = new SolidBrush(accent))
+            g.FillRectangle(ab, x, y + 2, 3, 12);
+        using (SolidBrush b = new SolidBrush(TextDim))
+            g.DrawString(text, F("Segoe UI Semibold", 8.5f, FontStyle.Regular), b, x + 10, y);
+        return y + 20;
+    }
+
+    // ---------- настройка формы ----------
+    // Единая шапка окна (см. класс Chrome ниже): одна строка в конструкторе.
+    public static void AttachChrome(Form f, string title) { Chrome.Attach(f, title); }
+
+    public static void Apply(Form f)
+    {
+        if (f == null) return;
+        f.BackColor = BgBase;
+        f.ForeColor = Text;
+        f.Font = UI;
+        try { DarkWindowHelper.Apply(f); } catch { }
+    }
+
+    // Фон окна: вертикальный градиент + еле заметная сетка (как в главном окне).
+    public static void PaintBackdrop(Graphics g, Rectangle r)
+    {
+        using (LinearGradientBrush b = new LinearGradientBrush(
+            new Rectangle(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height + 1)),
+            BgLift, BgDeep, 90f))
+            g.FillRectangle(b, r);
+
+        using (Pen grid = new Pen(Color.FromArgb(170, 16, 24, 21), 1))
+        {
+            for (int x = 24; x < r.Width; x += 28) g.DrawLine(grid, x, 0, x, r.Height);
+            for (int y = 24; y < r.Height; y += 28) g.DrawLine(grid, 0, y, r.Width, y);
+        }
+    }
+
+    // Набор иконок-глифов для кнопок (без внешних ресурсов).
+    public static string GlyphPlay { get { return "\u25B6"; } }
+    public static string GlyphPause { get { return "\u2016"; } }
+    public static string GlyphStop { get { return "\u25A0"; } }
+    public static string GlyphShuffle { get { return "\u21C4"; } }
+    public static string GlyphTrash { get { return "\u2715"; } }
+    public static string GlyphRefresh { get { return "\u21BB"; } }
+
+    // Тёмный комбобокс: системный рендер рисует светлую плашку внутри тёмного
+    // окна. Плоский стиль + собственный DrawItem решают это одним вызовом.
+    public static void StyleCombo(ComboBox cb)
+    {
+        if (cb == null) return;
+        cb.FlatStyle = FlatStyle.Flat;
+        cb.BackColor = Glass;
+        cb.ForeColor = Text;
+        cb.Font = UI;
+        cb.DrawMode = DrawMode.OwnerDrawFixed;
+        cb.ItemHeight = 18;
+        cb.DrawItem += delegate(object s, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+            bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            using (SolidBrush bg = new SolidBrush(sel ? Alpha(Accent, 60) : Glass))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+            string txt = (cb.Items[e.Index] == null) ? "" : cb.Items[e.Index].ToString();
+            TextRenderer.DrawText(e.Graphics, txt, UI,
+                new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 8, e.Bounds.Height),
+                Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        };
+    }}
+
+// =========================================================================
+// === СТЕКЛЯННАЯ КАРТОЧКА (контейнер) ======================================
+// =========================================================================
+public class GlassCard : Panel
+{
+    public Color AccentColor = Theme.Accent;
+    public bool Hover;
+    public string SectionTitle = "";
+    public bool DrawTitle = false;
+
+    public GlassCard()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Theme.BgBase;
+        Padding = new Padding(Theme.Pad);
+    }
+
+    // Фон карточки — в OnPaintBackground: прозрачные дочерние контролы
+    // перерисовывают только его, без текста и обводки родителя.
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.PaintBackdrop(g, ClientRectangle);
+        Rectangle r = new Rectangle(2, 2, Width - 5, Height - 5);
+        Theme.CardFill(g, r, Hover);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(2, 2, Width - 5, Height - 5);
+        Theme.Card(g, r, Hover, AccentColor);
+
+        if (DrawTitle && !string.IsNullOrEmpty(SectionTitle))
+            Theme.DrawSectionTitle(g, SectionTitle, r.X + Theme.Pad, r.Y + Theme.Pad - 4, AccentColor);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { Hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { Hover = false; Invalidate(); base.OnMouseLeave(e); }
+}
+
+// =========================================================================
+// === КНОПКА В СТИЛЕ ТЕМЫ (Glow / Ghost / Danger) =========================
+// =========================================================================
+public enum BtnKind { Glow, Ghost, Danger, Quiet }
+
+public enum GlyphKind { None, Close, Minimize, Expand }
+
+public class GlowButton : Button
+{
+    public BtnKind Kind = BtnKind.Glow;
+    public Color AccentColor = Theme.Accent;
+    public string Glyph = "";
+    // Векторный глиф: символьные "X"/"—" в WinForms подменяются многоточием.
+    public GlyphKind VectorGlyph = GlyphKind.None;
+
+    // Цвет подложки под скруглением. По умолчанию — фон родителя,
+    // чтобы в углах не было видно прямоугольника.
+    public Color CornerFill
+    {
+        get
+        {
+            if (cornerFillOverride.A != 0) return cornerFillOverride;
+            if (Parent != null && Parent.BackColor.A == 255) return Parent.BackColor;
+            return Theme.BgBase;
+        }
+        set { cornerFillOverride = value; }
+    }
+    private Color cornerFillOverride = Color.Transparent;
+
+    private bool hover, press;
+
+    public GlowButton()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        ForeColor = Theme.Text;
+        Font = Theme.UIBold;
+        TabStop = true;
+        Cursor = Cursors.Hand;
+        Height = 32;
+    }
+
+    private void DrawVectorGlyph(Graphics g, GlyphKind kind, Color color)
+    {
+        int cx = Width / 2, cy = Height / 2;
+        int s = Math.Max(4, Math.Min(6, Math.Min(Width, Height) / 4));
+        using (Pen p = new Pen(color, 1.8f))
+        {
+            p.StartCap = LineCap.Round;
+            p.EndCap = LineCap.Round;
+            if (kind == GlyphKind.Close)
+            {
+                g.DrawLine(p, cx - s, cy - s, cx + s, cy + s);
+                g.DrawLine(p, cx - s, cy + s, cx + s, cy - s);
+            }
+            else if (kind == GlyphKind.Minimize)
+            {
+                g.DrawLine(p, cx - s, cy + s / 2, cx + s, cy + s / 2);
+            }
+            else if (kind == GlyphKind.Expand)
+            {
+                g.DrawRectangle(p, cx - s, cy - s, s * 2, s * 2);
+            }
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; press = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { press = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { press = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        Color accent = AccentColor;
+
+        Color top, bottom, textColor;
+        switch (Kind)
+        {
+            case BtnKind.Glow:
+                // Яркая заливка + почти чёрная подпись: контраст ~60-70%,
+                // читается на любом фоне. Раньше подпись была тёмной на
+                // полупрозрачной зелёной заливке — контраст падал до 6%.
+                top = Theme.Blend(Theme.Blend(accent, Color.White, 0.18), Theme.BgBase, press ? 0.15 : 0.0);
+                bottom = Theme.Blend(accent, Theme.BgBase, press ? 0.35 : 0.18);
+                textColor = Theme.BgDeep;
+                break;
+            case BtnKind.Danger:
+                top = Theme.Blend(Theme.Danger, Theme.BgBase, press ? 0.25 : 0.05);
+                bottom = Theme.Blend(Theme.Danger, Theme.BgBase, press ? 0.45 : 0.28);
+                textColor = Theme.Text;
+                break;
+            case BtnKind.Quiet:
+                top = hover ? Theme.GlassHi : Theme.Glass;
+                bottom = hover ? Theme.Glass : Theme.GlassLo;
+                textColor = Theme.TextDim;
+                break;
+            default: // Ghost
+                top = hover ? Theme.GlassHi : Theme.Glass;
+                bottom = hover ? Theme.Glass : Theme.GlassLo;
+                textColor = Theme.Text;
+                break;
+        }
+
+        if (!Enabled)
+        {
+            top = Theme.Alpha(Theme.GlassLo, 140);
+            bottom = Theme.Alpha(Theme.GlassLo, 110);
+            textColor = Theme.TextMute;
+        }
+
+        // Скругление + заливка углов цветом подложки: раньше углы «выглядывали»
+        // прямоугольником прозрачного фона, а жёсткая рамка читалась как
+        // «непонятная окантовка». Теперь: фон подложки -> скруглённая заливка.
+        Color corner = CornerFill;
+        if (corner.A != 0 && corner != Color.Transparent)
+        {
+            using (SolidBrush cb = new SolidBrush(corner))
+                g.FillRectangle(cb, 0, 0, Width, Height);
+        }
+
+        Theme.FillRoundV(g, r, Theme.RSm, top, bottom);
+
+        // Вместо рамки — мягкий внутренний блик сверху (1 px, полупрозрачный).
+        Rectangle hi = new Rectangle(Theme.RSm / 2 + 1, 1, Math.Max(1, r.Width - Theme.RSm), 1);
+        using (LinearGradientBrush hb = new LinearGradientBrush(
+            new Rectangle(hi.X, hi.Y, Math.Max(1, hi.Width), 2), Theme.Alpha(accent, hover ? 90 : 55), Theme.Alpha(accent, 0), 0f))
+            g.FillRectangle(hb, hi);
+
+        // Подпись рисуем через TextRenderer (Uniscribe), а не DrawString (GDI+):
+        // только он корректно подставляет шрифт для эмодзи и прочих не-ASCII
+        // символов. Иначе вместо ⚙/📊/🎯 в кнопке появляются «квадратики».
+        if (VectorGlyph != GlyphKind.None)
+        {
+            DrawVectorGlyph(g, VectorGlyph, textColor);
+            return;
+        }
+
+        string caption = string.IsNullOrEmpty(Glyph) ? Text : (Glyph + "  " + Text);
+        TextRenderer.DrawText(g, caption, Font,
+            new Rectangle(8, 0, Width - 16, Height),
+            textColor,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
+}
+
+// =========================================================================
+// === ЧЕКБОКС В СТИЛЕ ТЕМЫ ================================================
+// =========================================================================
+public class ThemeCheck : CheckBox
+{
+    public Color AccentColor = Theme.Accent;
+    private bool hover;
+
+    public ThemeCheck()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        ForeColor = Theme.Text;
+        Font = Theme.UI;
+        Height = 24;
+        Cursor = Cursors.Hand;
+    }
+
+    private void DrawVectorGlyph(Graphics g, GlyphKind kind, Color color)
+    {
+        int cx = Width / 2, cy = Height / 2;
+        int s = Math.Max(4, Math.Min(6, Math.Min(Width, Height) / 4));
+        using (Pen p = new Pen(color, 1.8f))
+        {
+            p.StartCap = LineCap.Round;
+            p.EndCap = LineCap.Round;
+            if (kind == GlyphKind.Close)
+            {
+                g.DrawLine(p, cx - s, cy - s, cx + s, cy + s);
+                g.DrawLine(p, cx - s, cy + s, cx + s, cy - s);
+            }
+            else if (kind == GlyphKind.Minimize)
+            {
+                g.DrawLine(p, cx - s, cy + s / 2, cx + s, cy + s / 2);
+            }
+            else if (kind == GlyphKind.Expand)
+            {
+                g.DrawRectangle(p, cx - s, cy - s, s * 2, s * 2);
+            }
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Rectangle box = new Rectangle(0, (Height - 18) / 2, 18, 18);
+        Theme.FillRound(g, box, 5, Checked ? Theme.Alpha(AccentColor, 210) : Theme.Glass);
+        Theme.StrokeRound(g, box, 5, Checked ? AccentColor : (hover ? Theme.BorderHi : Theme.Border), 1.2f);
+
+        if (Checked)
+        {
+            using (Pen p = new Pen(Theme.BgDeep, 2.2f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                g.DrawLines(p, new PointF[] {
+                    new PointF(box.X + 4.5f, box.Y + 9.5f),
+                    new PointF(box.X + 7.5f, box.Y + 12.5f),
+                    new PointF(box.X + 13.5f, box.Y + 5.5f)
+                });
+            }
+        }
+
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle(26, 0, Math.Max(10, Width - 28), Height),
+            Enabled ? Theme.Text : Theme.TextMute,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+// =========================================================================
+// === ПОЛОСА ПРОГРЕССА / ПЕРЕМОТКИ ========================================
+// =========================================================================
+public class SeekBar : Control
+{
+    public Color AccentColor = Theme.Accent;
+    public double Max = 1.0;
+    public double Value = 0.0;
+    public bool ShowThumb = true;
+    private bool dragging;
+    private bool hover;
+
+    public event EventHandler ValueChanged;
+
+    public SeekBar()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Height = 22;
+        Cursor = Cursors.Hand;
+    }
+
+    private double RatioFromX(int x)
+    {
+        int pad = 8;
+        double span = Math.Max(1, ClientSize.Width - pad * 2);
+        double t = (x - pad) / span;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        return t;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            dragging = true;
+            Value = RatioFromX(e.X) * Max;
+            Invalidate();
+            if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        hover = true;
+        if (dragging)
+        {
+            Value = RatioFromX(e.X) * Max;
+            Invalidate();
+            if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+        }
+        else Invalidate();
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        dragging = false;
+        Invalidate();
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        int pad = 8;
+        int h = 6;
+        int y = (Height - h) / 2;
+        Rectangle track = new Rectangle(pad, y, Math.Max(2, ClientSize.Width - pad * 2), h);
+
+        Theme.FillRound(g, track, h / 2, Theme.Glass);
+        Theme.StrokeRound(g, track, h / 2, Theme.Border, 1f);
+
+        double ratio = Max > 0 ? Math.Max(0, Math.Min(1, Value / Max)) : 0;
+        int w = (int)(track.Width * ratio);
+        if (w > 2)
+        {
+            Rectangle fill = new Rectangle(track.X, track.Y, w, h);
+            Theme.FillRoundV(g, fill, h / 2, Theme.Alpha(AccentColor, 230), Theme.Alpha(AccentColor, 150));
+            Theme.FillRound(g, new Rectangle(fill.X, fill.Y, Math.Min(3, fill.Width), fill.Height), h / 2, Theme.Alpha(AccentColor, 255));
+        }
+
+        if (ShowThumb)
+        {
+            int cx = track.X + w;
+            int cy = track.Y + h / 2;
+            int rr = dragging ? 7 : (hover ? 6 : 5);
+            using (SolidBrush b = new SolidBrush(Theme.Alpha(AccentColor, 60)))
+                g.FillEllipse(b, cx - rr - 2, cy - rr - 2, (rr + 2) * 2, (rr + 2) * 2);
+            using (SolidBrush b = new SolidBrush(Theme.Text))
+                g.FillEllipse(b, cx - rr, cy - rr, rr * 2, rr * 2);
+        }
+    }
+}
+
+// =========================================================================
+// === ПОЛЕ ВВОДА В СТИЛЕ ТЕМЫ (обёртка над TextBox) =======================
+// =========================================================================
+public class GlassTextBox : Control
+{
+    private TextBox inner;
+    private string placeholder = "";
+    private bool focused;
+
+    public event EventHandler TextValueChanged;
+
+    public string Placeholder
+    {
+        get { return placeholder; }
+        set { placeholder = value; Invalidate(); }
+    }
+
+    public TextBox Inner { get { return inner; } }
+
+    public string TextValue
+    {
+        get { return inner.Text; }
+        set { inner.Text = value; }
+    }
+
+    public GlassTextBox()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Height = 30;
+
+        inner = new TextBox();
+        inner.BorderStyle = BorderStyle.None;
+        inner.BackColor = Theme.Glass;
+        inner.ForeColor = Theme.Text;
+        inner.Font = Theme.UI;
+        inner.TextChanged += delegate
+        {
+            Invalidate();
+            if (TextValueChanged != null) TextValueChanged(this, EventArgs.Empty);
+        };
+        inner.GotFocus += delegate { focused = true; Invalidate(); };
+        inner.LostFocus += delegate { focused = false; Invalidate(); };
+        Controls.Add(inner);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (inner != null)
+        {
+            inner.Left = 12;
+            inner.Width = Math.Max(10, Width - 24);
+            inner.Top = (Height - inner.Height) / 2;
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        Theme.FillRound(g, r, Theme.RSm, Theme.Glass);
+        Theme.StrokeRound(g, r, Theme.RSm, focused ? Theme.Accent : Theme.Border, focused ? 1.4f : 1f);
+
+        if (inner != null && inner.Text.Length == 0 && !string.IsNullOrEmpty(placeholder) && !focused)
+        {
+            using (SolidBrush b = new SolidBrush(Theme.TextMute))
+                g.DrawString(placeholder, Theme.UI, b, new PointF(12, (Height - Theme.UI.Height) / 2));
+        }
+    }
+}
+
+// =========================================================================
+// === ListView В СТИЛЕ ТЕМЫ ===============================================
+// =========================================================================
+// Наследник стандартного ListView: рисует заголовки и строки в палитре темы
+// (тёмные заголовки, чередование строк, акцентный выбор). Нужен там, где уже
+// есть логика на ListView/ListViewItem: подмена одного класса — и вид другой,
+// без переписывания кода заполнения таблицы.
+public class ThemeListView : ListView
+{
+    public Color AccentColor = Theme.Accent;
+
+    public ThemeListView()
+    {
+        OwnerDraw = true;
+        FullRowSelect = true;
+        View = View.Details;
+        BackColor = Theme.BgDeep;
+        ForeColor = Theme.Text;
+        BorderStyle = BorderStyle.None;
+        Font = Theme.UI;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        DrawColumnHeader += OnDrawHeader;
+        DrawSubItem += OnDrawSubItem;
+        DrawItem += delegate { };
+    }
+
+    private void OnDrawHeader(object sender, DrawListViewColumnHeaderEventArgs e)
+    {
+        Rectangle r = e.Bounds;
+        if (e.ColumnIndex == Columns.Count - 1) r.Width += 240;   // прячем светлый хвост
+        using (SolidBrush bg = new SolidBrush(Theme.GlassLo))
+            e.Graphics.FillRectangle(bg, r);
+        using (Pen p = new Pen(Theme.Border, 1))
+            e.Graphics.DrawLine(p, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
+        TextRenderer.DrawText(e.Graphics, e.Header.Text, Theme.Small,
+            new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 10, e.Bounds.Height),
+            Theme.TextMute, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+    }
+
+    private void OnDrawSubItem(object sender, DrawListViewSubItemEventArgs e)
+    {
+        bool sel = e.Item.Selected;
+        Rectangle r = e.Bounds;
+
+        Color bg = sel
+            ? Theme.Alpha(AccentColor, 42)
+            : (e.ItemIndex % 2 == 0 ? Theme.BgDeep : Theme.Blend(Theme.BgDeep, Theme.GlassLo, 0.45));
+        using (SolidBrush b = new SolidBrush(bg))
+            e.Graphics.FillRectangle(b, r);
+
+        if (sel && e.ColumnIndex == 0)
+        {
+            using (SolidBrush acc = new SolidBrush(AccentColor))
+                e.Graphics.FillRectangle(acc, r.Left, r.Top + 3, 3, Math.Max(1, r.Height - 6));
+        }
+
+        using (Pen line = new Pen(Theme.Alpha(Theme.Border, 90), 1))
+            e.Graphics.DrawLine(line, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
+
+        Color fg = e.Item.ForeColor;
+        if (fg == Color.Empty || fg.ToArgb() == Color.White.ToArgb() || fg.ToArgb() == Theme.BgBase.ToArgb())
+            fg = sel ? Theme.Text : Theme.TextDim;
+        if (sel) fg = Theme.Text;
+
+        TextRenderer.DrawText(e.Graphics, e.SubItem.Text, Font,
+            new Rectangle(r.X + 8, r.Y, r.Width - 10, r.Height),
+            fg, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+    }
+}
+
+
+
+
+
+// =========================================================================
+// === СВОЯ ШАПКА ОКНА (без рамки Windows) =================================
+// =========================================================================
+// Все окна программы безрамочные: перетаскивание за верхнюю полосу,
+// кнопки «свернуть» и «закрыть» рисуются векторно (как в главном окне).
+// Изменение размера работает через WM_NCHITTEST по краям окна.
+public class ChromeForm : Form
+{
+    private const int WM_NCHITTEST = 0x0084;
+    private const int HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11,
+                      HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14,
+                      HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+    private const int ResizeBorder = 6;
+
+    public GlowButton ChromeClose;
+    public GlowButton ChromeMin;
+    public bool AllowResize = true;
+    public int ChromeHeight = 34;
+
+    public ChromeForm()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        Text = "";
+        DoubleBuffered = true;
+    }
+
+    // Вызывать в конце конструктора наследника.
+    public void BuildChrome()
+    {
+        if (ChromeClose != null) return;
+
+        ChromeClose = new GlowButton();
+        ChromeClose.VectorGlyph = GlyphKind.Close;
+        ChromeClose.Kind = BtnKind.Quiet;
+        ChromeClose.Size = new Size(28, 24);
+        ChromeClose.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        ChromeClose.Click += delegate { Close(); };
+        Controls.Add(ChromeClose);
+
+        ChromeMin = new GlowButton();
+        ChromeMin.VectorGlyph = GlyphKind.Minimize;
+        ChromeMin.Kind = BtnKind.Quiet;
+        ChromeMin.Size = new Size(28, 24);
+        ChromeMin.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        ChromeMin.Click += delegate { WindowState = FormWindowState.Minimized; };
+        Controls.Add(ChromeMin);
+
+        LayoutChrome();
+    }
+
+    public void LayoutChrome()
+    {
+        if (ChromeClose == null || ChromeMin == null) return;
+        ChromeClose.Location = new Point(ClientSize.Width - 36, 6);
+        ChromeMin.Location = new Point(ClientSize.Width - 68, 6);
+        ChromeClose.BringToFront();
+        ChromeMin.BringToFront();
+    }
+
+    // Перетаскивание окна мышью за верхнюю полосу.
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left && e.Y < ChromeHeight)
+            CaptureDrag();
+    }
+
+    private void CaptureDrag()
+    {
+        ReleaseCapture();
+        SendMessage(Handle, 0xA1, (IntPtr)0x2, IntPtr.Zero);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_NCHITTEST && AllowResize)
+        {
+            Point p = PointToClient(new Point(m.LParam.ToInt32()));
+            int edge = ResizeBorder;
+            bool left = p.X <= edge, right = p.X >= ClientSize.Width - edge;
+            bool top = p.Y <= edge, bottom = p.Y >= ClientSize.Height - edge;
+            if (top && left) { m.Result = (IntPtr)HTTOPLEFT; return; }
+            if (top && right) { m.Result = (IntPtr)HTTOPRIGHT; return; }
+            if (bottom && left) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
+            if (bottom && right) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
+            if (left) { m.Result = (IntPtr)HTLEFT; return; }
+            if (right) { m.Result = (IntPtr)HTRIGHT; return; }
+            if (top) { m.Result = (IntPtr)HTTOP; return; }
+            if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
+            if (p.Y < ChromeHeight) { m.Result = (IntPtr)HTCAPTION; return; }
+        }
+        base.WndProc(ref m);
+    }
+}
+
+
+// =========================================================================
+// === ЕДИНАЯ ШАПКА ОКНА (без рамки Windows) ===============================
+// =========================================================================
+// Одной строкой в конструкторе: Theme.AttachChrome(this, "ЗАГОЛОВОК");
+// Вставляет полосу 28 px сверху (дети сдвигаются вниз, высота окна растёт),
+// рисует заголовок, кнопки «—» и «✕», тянет окно за полосу и включает
+// изменение размера по краям через WM_NCHITTEST.
+public static class Chrome
+{
+    public const int Height = 28;
+
+    private static System.Collections.Generic.List<ResizeHook> live = new System.Collections.Generic.List<ResizeHook>();
+
+    public static void Attach(Form f, string title)
+    {
+        if (f == null || f.Tag as string == "\u0001chrome") return;
+        f.Tag = "\u0001chrome";
+
+        bool resizable = (f.FormBorderStyle == FormBorderStyle.Sizable ||
+                          f.FormBorderStyle == FormBorderStyle.SizableToolWindow);
+        f.FormBorderStyle = FormBorderStyle.None;
+        f.Text = "";
+
+        // Полоса шапки: все верхнеуровневые дети уезжают вниз, окно выше на Height.
+        f.SuspendLayout();
+        f.Size = new Size(f.Width, f.Height + Height);
+        if (f.MinimumSize.Height > 0) f.MinimumSize = new Size(f.MinimumSize.Width, f.MinimumSize.Height + Height);
+        System.Collections.Generic.List<Control> kids = new System.Collections.Generic.List<Control>();
+        foreach (Control c in f.Controls) kids.Add(c);
+        foreach (Control c in kids) c.Top += Height;
+
+        Label lb = new Label();
+        lb.Text = title ?? "";
+        lb.Font = Theme.UIBold;
+        lb.ForeColor = Theme.Text;
+        lb.BackColor = Color.Transparent;
+        lb.AutoSize = true;
+        lb.Location = new Point(14, 5);
+        f.Controls.Add(lb);
+
+        GlowButton bMin = new GlowButton();
+        bMin.Kind = BtnKind.Quiet;
+        bMin.VectorGlyph = GlyphKind.Minimize;
+        bMin.Size = new Size(28, 22);
+        bMin.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        bMin.Location = new Point(f.ClientSize.Width - 66, 3);
+        bMin.Click += delegate { f.WindowState = FormWindowState.Minimized; };
+        f.Controls.Add(bMin);
+
+        GlowButton bClose = new GlowButton();
+        bClose.Kind = BtnKind.Quiet;
+        bClose.VectorGlyph = GlyphKind.Close;
+        bClose.Size = new Size(28, 22);
+        bClose.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        bClose.Location = new Point(f.ClientSize.Width - 36, 3);
+        bClose.Click += delegate { f.Close(); };
+        f.Controls.Add(bClose);
+
+        lb.BringToFront();
+        bMin.BringToFront();
+        bClose.BringToFront();
+
+        // Перетаскивание за полосу шапки.
+        f.MouseDown += delegate(object s, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && e.Y < Height) Drag(f);
+        };
+
+        if (resizable)
+        {
+            ResizeHook hook = new ResizeHook();
+            hook.Target = f;
+            hook.AssignHandle(f.Handle);
+            live.Add(hook);
+        }
+        f.ResumeLayout();
+    }
+
+    public static void Drag(Form f)
+    {
+        if (f == null) return;
+        ReleaseCapture();
+        SendMessage(f.Handle, 0xA1, (IntPtr)0x2, IntPtr.Zero);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+}
+
+// Ресайз безрамочного окна по краям: подменяем результат WM_NCHITTEST.
+public class ResizeHook : NativeWindow
+{
+    public Form Target;
+    private const int WM_NCHITTEST = 0x0084;
+    private const int HTCLIENT = 1;
+    private const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
+                      HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+    private const int Border = 6;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_NCHITTEST && Target != null && !Target.IsDisposed)
+        {
+            Point p = Target.PointToClient(new Point(m.LParam.ToInt32()));
+            int w = Target.ClientSize.Width, h = Target.ClientSize.Height;
+            bool left = p.X <= Border, right = p.X >= w - Border;
+            bool top = p.Y <= Border, bottom = p.Y >= h - Border;
+            if (top && left) { m.Result = (IntPtr)HTTOPLEFT; return; }
+            if (top && right) { m.Result = (IntPtr)HTTOPRIGHT; return; }
+            if (bottom && left) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
+            if (bottom && right) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
+            if (left) { m.Result = (IntPtr)HTLEFT; return; }
+            if (right) { m.Result = (IntPtr)HTRIGHT; return; }
+            if (top) { m.Result = (IntPtr)HTTOP; return; }
+            if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
+        }
+        base.WndProc(ref m);
+    }
+}

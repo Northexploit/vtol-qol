@@ -1,0 +1,74 @@
+<ui:ChromeWindow x:Class="VtolQol.Ui.LiveryFixWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="АВТОПОЧИНКА ЛИВРЕЙ"
+                 Caption="АВТОПОЧИНКА ЛИВРЕЙ"
+                 Width="680" Height="500"
+                 MinWidth="680" MinHeight="500"
+                 ShowMaximize="False"
+                 ResizeMode="NoResize"
+                 WindowStartupLocation="CenterOwner">
+
+    <!-- ПОРТРЕТ LiveryFixForm: пояснение в карточке, список действий с галочками
+         в отдельной карточке с заголовком, внизу панель кнопок. -->
+
+    <Grid Margin="14,8,14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="58" />
+        </Grid.RowDefinitions>
+
+        <!-- === ЧТО НАЙДЕНО === -->
+        <ui:GlassCard Grid.Row="0" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="ЧТО НАЙДЕНО">
+            <StackPanel>
+                <!-- Раньше секция с таким заголовком содержала только инструкцию, а
+                     найденное считалось лишь в подписях галочек. Сумма — первой строкой. -->
+                <TextBlock x:Name="lblFound"
+                           FontWeight="Bold"
+                           FontFamily="{x:Static ui:UiTheme.MonoFamily}"
+                           Foreground="{x:Static ui:UiTheme.CyanBrush}" />
+                <TextBlock Margin="0,6,0,0"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}"
+                           TextWrapping="Wrap"
+                           Text="Отметьте, что исправить автоматически: снятая галочка означает «не трогать». Изменения применяются только после нажатия «Исправить». Удаление папок ливрей необратимо — корзины нет, отменить его нельзя." />
+            </StackPanel>
+        </ui:GlassCard>
+
+        <!-- === ДЕЙСТВИЯ === -->
+        <ui:GlassCard Grid.Row="1" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="ДЕЙСТВИЯ">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="optionsList">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <ui:ThemeCheck Content="{Binding Label}"
+                                           IsChecked="{Binding Accepted, Mode=TwoWay}"
+                                           Height="28" Margin="0,2,0,2" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </ui:GlassCard>
+
+        <!-- === КНОПКИ === -->
+        <ui:GlassCard Grid.Row="2" Padding="12,13">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ui:GlowButton x:Name="btnApply" Grid.Column="1" Content="Исправить"
+                               Kind="Glow" Width="120" Height="32" />
+                <ui:GlowButton x:Name="btnCancel" Grid.Column="2" Content="Отмена"
+                               Kind="Quiet" Width="120" Height="32" Margin="10,0,0,0" />
+            </Grid>
+        </ui:GlassCard>
+    </Grid>
+</ui:ChromeWindow>

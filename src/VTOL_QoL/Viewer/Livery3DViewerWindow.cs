@@ -1,27 +1,43 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
-using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
+using System.Windows.Threading;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
-
+using ImageBrush = System.Windows.Media.ImageBrush;
+using Point = System.Windows.Point;
+using Size = System.Windows.Size;
 
 // =========================================================================
-// === 3D-ПРОСМОТРЩИК ЛИВРЕЙ (WPF Viewport3D в ElementHost) ================
+// === 3D-ПРОСМОТРЩИК ЛИВРЕЙ (нативный WPF Viewport3D) =====================
 // =========================================================================
-public class Livery3DViewerForm : Form
+// Раньше это было WinForms-окно с ElementHost, внутри которого жил WPF-вьюпорт.
+// ElementHost из проекта убирается (§14 AGENTS.md), поэтому окно целиком стало
+// WPF: шапка ChromeWindow, сцена — прямое содержимое окна. Сам 3D-конвейер
+// (облака, дождь, огни, орбитальная камера) перенесён без изменений.
+public class Livery3DViewerWindow : VtolQol.Ui.ChromeWindow
 {
-    private System.Windows.Forms.Integration.ElementHost host;
+    // Стартовое положение орбитальной камеры. Раньше значения были продублированы
+    // числами: «Сбросить вид» ставил зум 3.2 против стартового 4.0, и камера после
+    // сброса оказывалась ближе, чем при открытии окна (находка 7 аудита).
+    private const double DefaultOrbitYaw = 45;
+    private const double DefaultOrbitPitch = 20;
+    private const double DefaultZoom = 4;
+    // Модель нормализуется до габарита 2.0 (см. NormalizeToUnitCube), т.е. половина
+    // габарита — 1.0: камера ближе 1.6 оказывается внутри корпуса, и пользователь
+    // видит изнанку/чёрные полигоны (находка 8 аудита).
+    private const double MinZoom = 1.6;
+
+    // Сцена (фон + вьюпорт + передний план) — содержимое окна.
+    private Grid sceneGrid;
     private System.Windows.Controls.Viewport3D viewport;
     private System.Windows.Media.Media3D.PerspectiveCamera camera;
     private System.Windows.Media.Media3D.GeometryModel3D model;
@@ -29,9 +45,9 @@ public class Livery3DViewerForm : Form
     private LiveryEntry entry;
     private System.Windows.Point lastMouse;
     private bool dragging = false;
-    private double orbitYaw = 45, orbitPitch = 20, zoomDist = 4;
+    private double orbitYaw = DefaultOrbitYaw, orbitPitch = DefaultOrbitPitch, zoomDist = DefaultZoom;
 
-    private ComboBox cmbModelSelect;
+    private VtolQol.Ui.UiDropDown cmbModelSelect;
     private System.Windows.Controls.TextBlock lblMissingModel;
     private System.Windows.Media.Media3D.ModelVisual3D modelVisual;
     private System.Windows.Media.Media3D.ModelVisual3D cloudsVisual;
@@ -39,7 +55,7 @@ public class Livery3DViewerForm : Form
     private System.Windows.Media.Media3D.ModelVisual3D aircraftLightsVisual;
     private List<System.Windows.Media.SolidColorBrush> strobeBrushes = new List<System.Windows.Media.SolidColorBrush>();
     private List<System.Windows.Media.Media3D.PointLight> strobePointLights = new List<System.Windows.Media.Media3D.PointLight>();
-    private System.Windows.Forms.Timer navLightTimer;
+    private DispatcherTimer navLightTimer;
     private int strobePhaseTick = 0;
     private bool navLightsEnabled = true;
     private bool strobeLightsEnabled = true;
@@ -50,6 +66,23 @@ public class Livery3DViewerForm : Form
     private System.Windows.Controls.Canvas bgCanvas;
     private System.Windows.Controls.Canvas fgCanvas;
     private int lightPreset = 0; // 0 = Студия, 1 = Солнце, 2 = Ночь
+
+    // Борт ливреи не определён: в списке показан FA-26B как догадка, а не как выбор
+    // пользователя (находка 6 аудита) — в объект ливреи его не записываем.
+    private bool aircraftUnknown;
+    // Предупреждение поверх сцены (сбой текстуры / неопределённый борт). Модальное
+    // окно на каждое переключение UV-слоя только мешало бы (находки 4 и 6).
+    private System.Windows.Controls.TextBlock lblSceneNote;
+    private string sceneNoteTexture = "";
+    private string sceneNoteAircraft = "";
+    private string reportedBadTexture; // путь текстуры, о сбое чтения которой уже сказали
+    // Своя текстура из «Открыть свою текстуру»: переживает перезагрузку модели,
+    // иначе она пропадала при первом же переключении UV/Flip/борта (находка 3).
+    private System.Windows.Media.ImageBrush customTextureBrush;
+    // Декоративные слои фона (дымка, солнце, лучи, молнии): пересобираются каждый
+    // кадр, в отличие от облачных контейнеров, которые только двигаются (находка 5).
+    private List<System.Windows.UIElement> decorLayers = new List<System.Windows.UIElement>();
+    private System.Windows.Controls.Canvas bgShaftsLayer; // слой солнечных лучей: создаётся один раз
 
     private class CloudBank3D
     {
@@ -66,7 +99,7 @@ public class Livery3DViewerForm : Form
 
     private List<CloudBank3D> activeCloudBanks = new List<CloudBank3D>();
     private List<PassThroughCloud> passClouds = new List<PassThroughCloud>();
-    private System.Windows.Forms.Timer cloudAnimTimer;
+    private DispatcherTimer cloudAnimTimer;
 
     // Поля для ночной грозы (lightPreset == 3)
     private System.Windows.Media.Media3D.DirectionalLight stormFlashLight;
@@ -81,141 +114,386 @@ public class Livery3DViewerForm : Form
 
 
 
-    public Livery3DViewerForm(LiveryEntry liveryEntry)
-        {
-            this.entry = liveryEntry;
-        this.Text = "VTOL QoL — 3D просмотр ливреи: " + liveryEntry.Name;
-        DarkWindowHelper.Apply(this);
-        this.Size = new Size(860, 680);
-        this.StartPosition = FormStartPosition.CenterParent;
-            this.BackColor = Color.FromArgb(18, 22, 20);
+    public Livery3DViewerWindow(LiveryEntry liveryEntry)
+    {
+        entry = liveryEntry;
 
-            host = new System.Windows.Forms.Integration.ElementHost();
-            host.Dock = DockStyle.Fill;
-            this.Controls.Add(host);
+        Title = "VTOL QoL — 3D просмотр ливреи: " + liveryEntry.Name;
+        Caption = "3D-ПРОСМОТР ЛИВРЕИ";
+        Width = 860;
+        Height = 680;
+        MinWidth = 700;
+        MinHeight = 520;
+        ShowMaximize = true;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        System.Windows.Controls.Grid grid = new System.Windows.Controls.Grid();
-        grid.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(26, 31, 35));
-        bgCanvas = new System.Windows.Controls.Canvas();
+        // Сцена: фон (Canvas с облаками/молнией), вьюпорт и передний план
+        // (дождь/вспышки). Раньше всё это лежало в ElementHost, теперь — прямо
+        // в содержимом окна.
+        sceneGrid = new Grid();
+        sceneGrid.Background = new SolidColorBrush(Color.FromRgb(26, 31, 35));
+
+        bgCanvas = new Canvas();
         bgCanvas.IsHitTestVisible = false;
-        grid.Children.Add(bgCanvas);
+        sceneGrid.Children.Add(bgCanvas);
 
-        viewport = new System.Windows.Controls.Viewport3D();
+        viewport = new Viewport3D();
         viewport.IsHitTestVisible = false;
-        grid.Children.Add(viewport);
+        sceneGrid.Children.Add(viewport);
 
-        fgCanvas = new System.Windows.Controls.Canvas();
+        fgCanvas = new Canvas();
         fgCanvas.IsHitTestVisible = false;
-        grid.Children.Add(fgCanvas);
+        sceneGrid.Children.Add(fgCanvas);
 
-        grid.SizeChanged += (s, e) => RenderBackgroundDecor();
-        host.Child = grid;
+        sceneGrid.SizeChanged += (s, e) => RenderBackgroundDecor();
 
+        // Нижняя панель: две строки переключателей (в одну они не помещались —
+        // §10.2 AGENTS.md). Координаты сохранены 1:1 с WinForms-версией.
+        Canvas bottom = new Canvas();
+        bottom.Height = 74;
+        bottom.Background = VtolQol.Ui.UiTheme.GlassLoBrush;
+        bottom.ClipToBounds = true;
 
+        VtolQol.Ui.GlowButton btnTexture = MakeButton("Открыть свою текстуру", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.Cyan, 10, 6, 175, 28);
+        btnTexture.Click += delegate { OpenCustomTexture(); };
+        bottom.Children.Add(btnTexture);
 
-        Panel pnlBottom = new Panel();
-            pnlBottom.Dock = DockStyle.Bottom;
-            pnlBottom.Height = 42;
-            pnlBottom.BackColor = Color.FromArgb(24, 28, 26);
-            this.Controls.Add(pnlBottom);
+        VtolQol.Ui.GlowButton btnReset = MakeButton("Сбросить вид", VtolQol.Ui.BtnKind.Quiet, VtolQol.Ui.UiTheme.TextDim, 195, 6, 110, 28);
+        // «Сброс» обязан вернуть ровно стартовое положение камеры: раньше здесь
+        // стояло 45/20/3.2 против 45/20/4 в полях (находка 7 аудита).
+        btnReset.Click += delegate { orbitYaw = DefaultOrbitYaw; orbitPitch = DefaultOrbitPitch; zoomDist = DefaultZoom; UpdateCamera(); };
+        bottom.Children.Add(btnReset);
 
-            Button btnTexture = new Button() { Text = "Открыть свою текстуру", Left = 10, Top = 7, Width = 175, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0, 110, 140), ForeColor = Color.White };
-            btnTexture.Click += (s, e) => OpenCustomTexture();
-            pnlBottom.Controls.Add(btnTexture);
+        TextBlock lblModel = new TextBlock();
+        lblModel.Text = "Борт:";
+        lblModel.FontSize = VtolQol.Ui.UiTheme.SmallSize;
+        lblModel.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
+        Canvas.SetLeft(lblModel, 315);
+        // Подпись центрируем по строке поля борта (top=8, height=26): раньше она
+        // стояла на 11 и сидела на 3.5 px выше центра (находка 17 аудита).
+        Canvas.SetTop(lblModel, 8 + (26 - 13) / 2.0);
+        bottom.Children.Add(lblModel);
 
-            Button btnReset = new Button() { Text = "Сбросить вид", Left = 195, Top = 7, Width = 110, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(40, 50, 45), ForeColor = Color.White };
-            btnReset.Click += (s, e) => { orbitYaw = 45; orbitPitch = 20; zoomDist = 3.2; UpdateCamera(); };
-            pnlBottom.Controls.Add(btnReset);
+        string[] planes = new string[] { "FA-26B", "F-45A", "AV-42C", "AH-94", "T-55", "EF-24G" };
+        cmbModelSelect = new VtolQol.Ui.UiDropDown();
+        cmbModelSelect.Width = 115;
+        cmbModelSelect.Height = 26;
+        Canvas.SetLeft(cmbModelSelect, 360);
+        Canvas.SetTop(cmbModelSelect, 8);
 
-            Label lblModel = new Label() { Text = "Борт:", Left = 315, Top = 13, AutoSize = true, ForeColor = Color.LightGray };
-            pnlBottom.Controls.Add(lblModel);
-
-            cmbModelSelect = new ComboBox();
-            cmbModelSelect.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbModelSelect.Location = new Point(360, 9);
-            cmbModelSelect.Size = new Size(115, 24);
-            cmbModelSelect.BackColor = Color.FromArgb(30, 36, 33);
-            cmbModelSelect.ForeColor = Color.Cyan;
-            string[] planes = new string[] { "FA-26B", "F-45A", "AV-42C", "AH-94", "T-55", "EF-24G" };
-            foreach (string p in planes) cmbModelSelect.Items.Add(p);
-            int foundIdx = Array.IndexOf(planes, entry.Aircraft);
-            cmbModelSelect.SelectedIndex = foundIdx >= 0 ? foundIdx : 0;
-        cmbModelSelect.SelectedIndexChanged += (s, e) => {
-            entry.Aircraft = cmbModelSelect.SelectedItem.ToString();
+        List<string> planeList = new List<string>();
+        foreach (string pl in planes) planeList.Add(pl);
+        int foundIdx = Array.IndexOf(planes, entry.Aircraft);
+        // «Не определен» (его ставит LiveryParser.ParseFolder) не борт: в списке
+        // окажется индекс 0 — FA-26B. Это догадка, и она показывается подсказкой и
+        // строкой на сцене, но в объект ливреи не записывается (находка 6 аудита).
+        aircraftUnknown = (foundIdx < 0);
+        cmbModelSelect.SetItems(planeList, aircraftUnknown ? 0 : foundIdx);
+        if (aircraftUnknown)
+            cmbModelSelect.ToolTip = "Борт ливреи не определён — выбран FA-26B как догадка. Выберите борт в списке.";
+        cmbModelSelect.SelectionChanged += delegate
+        {
+            // Реальный выбор пользователя: только теперь подменяем борт и пишем
+            // маппинг; догадку в ливрею не записываем (находка 6 аудита).
+            aircraftUnknown = false;
+            cmbModelSelect.ToolTip = null;
+            sceneNoteAircraft = "";
+            RefreshSceneNote();
+            entry.Aircraft = cmbModelSelect.SelectedText;
             LiveryParser.SaveUserAircraftMapping(entry.FolderPath, entry.Aircraft);
             LoadModelAndTexture();
         };
+        bottom.Children.Add(cmbModelSelect);
 
-        pnlBottom.Controls.Add(cmbModelSelect);
+        VtolQol.Ui.GlowButton btnUvLayer = MakeButton("UV слой", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.Purple, 485, 6, 80, 28);
+        btnUvLayer.Click += delegate
+        {
+            FbxLoader.UseSecondUV = !FbxLoader.UseSecondUV;
+            RefreshUvButton(btnUvLayer);
+            LoadModelAndTexture();
+        };
+        bottom.Children.Add(btnUvLayer);
 
-        Button btnUvLayer = new Button() { Text = "UV слой", Left = 485, Top = 7, Width = 80, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 75, 60), ForeColor = Color.White };
-        btnUvLayer.Click += (s, e) => { FbxLoader.UseSecondUV = !FbxLoader.UseSecondUV; LoadModelAndTexture(); };
-        pnlBottom.Controls.Add(btnUvLayer);
+        VtolQol.Ui.GlowButton btnFlipY = MakeButton("Flip Y", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.Purple, 572, 6, 70, 28);
+        btnFlipY.Click += delegate
+        {
+            FbxLoader.FlipUVY = !FbxLoader.FlipUVY;
+            RefreshFlipButton(btnFlipY);
+            LoadModelAndTexture();
+        };
+        bottom.Children.Add(btnFlipY);
 
-        Button btnFlipY = new Button() { Text = "Flip Y", Left = 572, Top = 7, Width = 70, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 75, 60), ForeColor = Color.White };
-        btnFlipY.Click += (s, e) => { FbxLoader.FlipUVY = !FbxLoader.FlipUVY; LoadModelAndTexture(); };
-        pnlBottom.Controls.Add(btnFlipY);
+        VtolQol.Ui.GlowButton btnLight = MakeButton("Свет", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.Warn, 648, 6, 72, 28);
+        btnLight.Click += delegate
+        {
+            lightPreset = (lightPreset + 1) % 4;
+            RefreshLightButton(btnLight);
+            ApplyLightingPreset();
+        };
+        bottom.Children.Add(btnLight);
+        // Первая строка панели: раскладываем последовательно с адаптивными
+        // зазорами. Фиксированные координаты при сужении окна давали наложение
+        // и выход за панель (проба ловила OVERLAP 24 px и OUT_OF_PARENT 20 px).
+        bottom.SizeChanged += delegate { LayoutBottomRow(bottom, btnTexture, btnReset, lblModel, cmbModelSelect, btnUvLayer, btnFlipY, btnLight); };
+        // кнопка вылезала за панель на 20 px.
 
-        Button btnLight = new Button() { Text = "☀ Свет", Left = 648, Top = 7, Width = 72, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(95, 75, 25), ForeColor = Color.White };
-        btnLight.Click += (s, e) => { lightPreset = (lightPreset + 1) % 4; ApplyLightingPreset(); };
-        pnlBottom.Controls.Add(btnLight);
+        // Начальное состояние показываем сразу: по умолчанию включены второй UV-слой
+        // и Flip Y, а «Свет» стоит на пресете «Студия» (находка 10 аудита).
+        RefreshUvButton(btnUvLayer);
+        RefreshFlipButton(btnFlipY);
+        RefreshLightButton(btnLight);
 
-        Button btnNavToggle = new Button() { Text = "NAV", Left = 726, Top = 7, Width = 46, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0, 120, 75), ForeColor = Color.White };
-        btnNavToggle.Click += (s, e) => {
+        VtolQol.Ui.GlowButton btnNavToggle = MakeButton("NAV", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Accent, 10, 40, 46, 28);
+        btnNavToggle.Click += delegate
+        {
             navLightsEnabled = !navLightsEnabled;
-            btnNavToggle.BackColor = navLightsEnabled ? Color.FromArgb(0, 120, 75) : Color.FromArgb(40, 46, 44);
+            btnNavToggle.Kind = navLightsEnabled ? VtolQol.Ui.BtnKind.Glow : VtolQol.Ui.BtnKind.Quiet;
+            btnNavToggle.AccentColor = navLightsEnabled ? VtolQol.Ui.UiTheme.Accent : VtolQol.Ui.UiTheme.TextMute;
             if (lastLoadedMeshData != null) BuildAircraftLights(lastLoadedMeshData);
         };
-        pnlBottom.Controls.Add(btnNavToggle);
+        bottom.Children.Add(btnNavToggle);
 
-        Button btnStrobeToggle = new Button() { Text = "STRB", Left = 776, Top = 7, Width = 50, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0, 120, 75), ForeColor = Color.White };
-        btnStrobeToggle.Click += (s, e) => {
+        VtolQol.Ui.GlowButton btnStrobeToggle = MakeButton("STRB", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Accent, 64, 40, 50, 28);
+        btnStrobeToggle.Click += delegate
+        {
             strobeLightsEnabled = !strobeLightsEnabled;
-            btnStrobeToggle.BackColor = strobeLightsEnabled ? Color.FromArgb(0, 120, 75) : Color.FromArgb(40, 46, 44);
+            btnStrobeToggle.Kind = strobeLightsEnabled ? VtolQol.Ui.BtnKind.Glow : VtolQol.Ui.BtnKind.Quiet;
+            btnStrobeToggle.AccentColor = strobeLightsEnabled ? VtolQol.Ui.UiTheme.Accent : VtolQol.Ui.UiTheme.TextMute;
             if (lastLoadedMeshData != null) BuildAircraftLights(lastLoadedMeshData);
         };
-        pnlBottom.Controls.Add(btnStrobeToggle);
+        bottom.Children.Add(btnStrobeToggle);
 
-        Button btnLandToggle = new Button() { Text = "LAND", Left = 830, Top = 7, Width = 52, Height = 28, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0, 120, 75), ForeColor = Color.White };
-        btnLandToggle.Click += (s, e) => {
+        VtolQol.Ui.GlowButton btnLandToggle = MakeButton("LAND", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Accent, 122, 40, 52, 28);
+        btnLandToggle.Click += delegate
+        {
             landingLightEnabled = !landingLightEnabled;
-            btnLandToggle.BackColor = landingLightEnabled ? Color.FromArgb(0, 120, 75) : Color.FromArgb(40, 46, 44);
+            btnLandToggle.Kind = landingLightEnabled ? VtolQol.Ui.BtnKind.Glow : VtolQol.Ui.BtnKind.Quiet;
+            btnLandToggle.AccentColor = landingLightEnabled ? VtolQol.Ui.UiTheme.Accent : VtolQol.Ui.UiTheme.TextMute;
             if (lastLoadedMeshData != null) BuildAircraftLights(lastLoadedMeshData);
         };
-        pnlBottom.Controls.Add(btnLandToggle);
+        bottom.Children.Add(btnLandToggle);
 
-        Label lblHint = new Label() { Text = "ЛКМ", Left = 888, Top = 13, AutoSize = true, ForeColor = Color.Silver };
-        pnlBottom.Controls.Add(lblHint);
+        TextBlock lblHint = new TextBlock();
+        // Подсказка обещала «ПКМ — сдвиг», но правой кнопки в обработчиках нет вовсе:
+        // подпись врала. Оставляем только то, что действительно работает.
+        lblHint.Text = "ЛКМ — вращение, колесо — зум";
+        lblHint.FontSize = VtolQol.Ui.UiTheme.SmallSize;
+        lblHint.Foreground = VtolQol.Ui.UiTheme.TextMuteBrush;
+        Canvas.SetLeft(lblHint, 186);
+        // Центр по строке кнопок (top=40, height=28): раньше подпись стояла на 45 и
+        // висела на 2.5 px выше центра кнопок (находка 17 аудита).
+        Canvas.SetTop(lblHint, 40 + (28 - 13) / 2.0);
+        bottom.Children.Add(lblHint);
 
+        DockPanel root = new DockPanel();
+        DockPanel.SetDock(bottom, Dock.Bottom);
+        root.Children.Add(bottom);
+        root.Children.Add(sceneGrid);
+        Content = root;
 
+        sceneGrid.MouseLeftButtonDown += delegate(object s, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            dragging = true;
+            lastMouse = e.GetPosition(sceneGrid);
+            sceneGrid.CaptureMouse();
+        };
+        sceneGrid.MouseLeftButtonUp += delegate(object s, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            dragging = false;
+            sceneGrid.ReleaseMouseCapture();
+        };
+        // Потеря захвата (Alt+Tab, диалог поверх, другое окно перехватило мышь)
+        // раньше оставляла dragging = true, и сцена крутилась от простого движения
+        // курсора без нажатой кнопки (находка 9 аудита).
+        sceneGrid.LostMouseCapture += delegate { dragging = false; };
+        sceneGrid.MouseMove += delegate(object s, System.Windows.Input.MouseEventArgs e)
+        {
+            if (!dragging) return;
+            Point pos = e.GetPosition(sceneGrid);
+            orbitYaw -= (pos.X - lastMouse.X) * 0.45;
+            orbitPitch += (pos.Y - lastMouse.Y) * 0.45;
+            if (orbitPitch > 89) orbitPitch = 89;
+            if (orbitPitch < -89) orbitPitch = -89;
+            lastMouse = pos;
+            UpdateCamera();
+        };
+        sceneGrid.MouseWheel += delegate(object s, System.Windows.Input.MouseWheelEventArgs e)
+        {
+            zoomDist -= e.Delta / 240.0;
+            // Ближе 1.6 камера оказывалась ВНУТРИ корпуса (модель нормализована до
+            // габарита 2.0), и пользователь видел изнанку/чёрные полигоны —
+            // выглядело как «модель сломалась» (находка 8 аудита).
+            if (zoomDist < MinZoom) zoomDist = MinZoom;
+            if (zoomDist > 30) zoomDist = 30;
+            UpdateCamera();
+        };
 
-        grid.MouseLeftButtonDown += (s, e) => { dragging = true; lastMouse = e.GetPosition(grid); grid.CaptureMouse(); };
-            grid.MouseLeftButtonUp += (s, e) => { dragging = false; grid.ReleaseMouseCapture(); };
-            grid.MouseMove += (s, e) => {
-                if (!dragging) return;
-                System.Windows.Point pos = e.GetPosition(grid);
-                orbitYaw -= (pos.X - lastMouse.X) * 0.45;
-                orbitPitch += (pos.Y - lastMouse.Y) * 0.45;
-                if (orbitPitch > 89) orbitPitch = 89;
-                if (orbitPitch < -89) orbitPitch = -89;
-                lastMouse = pos;
-                UpdateCamera();
-            };
-            grid.MouseWheel += (s, e) => {
-                zoomDist -= e.Delta / 240.0;
-                if (zoomDist < 0.8) zoomDist = 0.8;
-                if (zoomDist > 30) zoomDist = 30;
-                UpdateCamera();
-            };
-
-        this.FormClosing += (s, e) => {
-            if (cloudAnimTimer != null) { cloudAnimTimer.Stop(); cloudAnimTimer.Dispose(); cloudAnimTimer = null; }
-            if (navLightTimer != null) { navLightTimer.Stop(); navLightTimer.Dispose(); navLightTimer = null; }
+        Closed += delegate
+        {
+            if (cloudAnimTimer != null) { cloudAnimTimer.Stop(); cloudAnimTimer = null; }
+            if (navLightTimer != null) { navLightTimer.Stop(); navLightTimer = null; }
+            // Сцену, разобранный меш и кэш разбора отпускаем сразу: иначе десятки
+            // мегабайт геометрии и текстур висели до сборки мусора (находка 16).
+            model = null;
+            modelVisual = null;
+            aircraftLightsVisual = null;
+            textureBrush = null;
+            customTextureBrush = null;
+            lastLoadedMeshData = null;
+            FbxLoader.ClearCache();
         };
 
         InitScene();
-        entry.Aircraft = cmbModelSelect.SelectedItem.ToString();
+        // Для модели берём фактический выбор из списка, а не entry.Aircraft: у ливреи
+        // с неопределённым бортом там «Не определен», и модель бы не нашлась
+        // (находка 6 аудита). В объект ливреи догадка не пишется.
         LoadModelAndTexture();
+
+        // §10.1 AGENTS.md: раскладку применяем и в конце конструктора, и на ресайз
+        // (SizeChanged повешен выше). На минимальной ширине зазоры ужимаются до 4 px,
+        // и строка не выходит за панель — это проверяет --ui-probe.
+        LayoutBottomRow(bottom, btnTexture, btnReset, lblModel, cmbModelSelect, btnUvLayer, btnFlipY, btnLight);
+    }
+
+    // Кнопка нижней панели с координатами WinForms-версии (лежат на Canvas,
+    // поэтому позиции задаются явно — так сохраняется точная раскладка).
+    // Раскладка первой строки нижней панели: слева направо с одинаковыми
+    // зазорами. Если места не хватает, зазор ужимается до 6 px, а затем до 4 px —
+    // так строка укладывается и на минимальной ширине окна без наложений.
+    private void LayoutBottomRow(Canvas host, params FrameworkElement[] items)
+    {
+        if (host == null || items == null || items.Length == 0) return;
+        double avail = host.ActualWidth;
+        // До первой раскладки ActualWidth ещё 0: берём штатную ширину окна, чтобы
+        // позиции были посчитаны уже в конструкторе (вызов в его конце).
+        if (avail <= 1.0 && Width > 1.0 && !double.IsNaN(Width)) avail = Width;
+        if (avail <= 1.0) return;
+
+        double fixedW = 0.0;
+        foreach (FrameworkElement el in items)
+        {
+            if (el == null) continue;
+            fixedW += ItemWidth(el);
+        }
+
+        int gaps = items.Length - 1;
+        double gap = gaps > 0 ? (avail - 10.0 - fixedW) / gaps : 0.0;
+        if (gap > 14.0) gap = 14.0;
+        if (gap < 4.0) gap = 4.0;
+
+        double x = 10.0;
+        foreach (FrameworkElement el in items)
+        {
+            if (el == null) continue;
+            Canvas.SetLeft(el, x);
+            x += ItemWidth(el) + gap;
+        }
+    }
+
+    // Ширина элемента строки. До первой раскладки у подписи «Борт:» (она без явного
+    // Width) ActualWidth = 0, и без собственного замера соседи съехали бы на её 28 px —
+    // именно поэтому раскладку нельзя было считать в конструкторе окна.
+    private static double ItemWidth(FrameworkElement el)
+    {
+        if (el == null) return 0.0;
+        if (el.Width > 0 && !double.IsNaN(el.Width)) return el.Width;
+        if (el.ActualWidth > 0) return el.ActualWidth;
+        try
+        {
+            el.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            if (el.DesiredSize.Width > 0) return el.DesiredSize.Width;
+        }
+        catch { }
+        return 0.0;
+    }
+
+    private static VtolQol.Ui.GlowButton MakeButton(string text, VtolQol.Ui.BtnKind kind, Color accent, double left, double top, double width, double height)
+    {
+        VtolQol.Ui.GlowButton b = new VtolQol.Ui.GlowButton();
+        b.Content = text;
+        b.Kind = kind;
+        b.AccentColor = accent;
+        b.Width = width;
+        b.Height = height;
+        Canvas.SetLeft(b, left);
+        Canvas.SetTop(b, top);
+        return b;
+    }
+
+    // Состояние тумблера показываем так же, как у NAV/STRB/LAND: включён — Glow с
+    // цветным акцентом, выключен — Quiet с приглушённым. Раньше «UV слой», «Flip Y»
+    // и «Свет» выглядели одинаково в любом положении, и понять, что включено, было
+    // нельзя (находка 10 аудита). Подписи не удлиняем: на минимальной ширине 700 px
+    // первая строка панели уже упирается в зазор 4 px, и «Свет: Гроза» не влезет.
+    // Поэтому подробности (какой слой/пресет) — в подсказке кнопки.
+    private static void RefreshToggleState(VtolQol.Ui.GlowButton btn, bool on, Color onColor, string tooltip)
+    {
+        if (btn == null) return;
+        btn.Kind = on ? VtolQol.Ui.BtnKind.Glow : VtolQol.Ui.BtnKind.Quiet;
+        btn.AccentColor = on ? onColor : VtolQol.Ui.UiTheme.TextMute;
+        btn.ToolTip = tooltip;
+    }
+
+    private static void RefreshUvButton(VtolQol.Ui.GlowButton btn)
+    {
+        // «UV-слой» означает: включён ли ВТОРОЙ слой развёртки.
+        RefreshToggleState(btn, FbxLoader.UseSecondUV, VtolQol.Ui.UiTheme.Purple,
+            FbxLoader.UseSecondUV ? "UV-слой: второй (нажат — вернуть первый)" : "UV-слой: первый (нажат — взять второй)");
+    }
+
+    private static void RefreshFlipButton(VtolQol.Ui.GlowButton btn)
+    {
+        RefreshToggleState(btn, FbxLoader.FlipUVY, VtolQol.Ui.UiTheme.Purple,
+            FbxLoader.FlipUVY ? "Flip Y: включён (текстура перевёрнута по Y)" : "Flip Y: выключен");
+    }
+
+    private void RefreshLightButton(VtolQol.Ui.GlowButton btn)
+    {
+        // Четыре пресета показываем цветом акцента и подсказкой: подпись кнопки
+        // 72 px, название пресета в неё не влезает (находка 10 аудита).
+        string[] names = new string[] { "Студия", "Солнце", "Ночь", "Гроза" };
+        Color[] colors = new Color[] { VtolQol.Ui.UiTheme.TextDim, VtolQol.Ui.UiTheme.Warn, VtolQol.Ui.UiTheme.Cyan, VtolQol.Ui.UiTheme.Purple };
+        int idx = (lightPreset < 0 || lightPreset >= names.Length) ? 0 : lightPreset;
+        if (btn == null) return;
+        btn.Kind = idx == 0 ? VtolQol.Ui.BtnKind.Ghost : VtolQol.Ui.BtnKind.Glow;
+        btn.AccentColor = colors[idx];
+        btn.ToolTip = "Свет: " + names[idx] + " (нажатие — следующий пресет)";
+    }
+
+    // Предупреждение поверх сцены вместо модального окна: модальный диалог на каждое
+    // переключение UV-слоя только раздражал бы, а текстурный сбой и неопределённый
+    // борт надо сказать один раз на причину (находки 4 и 6 аудита).
+    private void RefreshSceneNote()
+    {
+        if (sceneGrid == null) return;
+        string text = sceneNoteAircraft ?? "";
+        if (!string.IsNullOrEmpty(sceneNoteTexture))
+            text = string.IsNullOrEmpty(text) ? sceneNoteTexture : text + " " + sceneNoteTexture;
+        if (text.Length == 0)
+        {
+            if (lblSceneNote != null) sceneGrid.Children.Remove(lblSceneNote);
+            return;
+        }
+        if (lblSceneNote == null)
+        {
+            lblSceneNote = new System.Windows.Controls.TextBlock();
+            lblSceneNote.FontSize = VtolQol.Ui.UiTheme.SmallSize;
+            lblSceneNote.Foreground = VtolQol.Ui.UiTheme.WarnBrush;
+            lblSceneNote.TextWrapping = System.Windows.TextWrapping.Wrap;
+            lblSceneNote.Margin = new System.Windows.Thickness(16);
+            lblSceneNote.VerticalAlignment = System.Windows.VerticalAlignment.Bottom;
+            lblSceneNote.IsHitTestVisible = false;
+        }
+        lblSceneNote.Text = text;
+        if (!sceneGrid.Children.Contains(lblSceneNote)) sceneGrid.Children.Add(lblSceneNote);
+    }
+
+    // Подробные строки разбора (LIGHTS_NORM/LIGHT_SNAP) — только по настройке
+    // VerboseFbx=1: раньше они синхронно писались в лог на каждый маркер огня при
+    // каждом переключении UV/Flip/борта (находка 13 аудита).
+    private static bool FbxVerbose()
+    {
+        return SettingsManager.Get("VerboseFbx", "0") == "1";
     }
 
     private void InitScene()
@@ -238,7 +516,7 @@ public class Livery3DViewerForm : Form
         if (lightGroup == null) return;
         lightGroup.Children.Clear();
         if (fgCanvas != null) fgCanvas.Children.Clear();
-        System.Windows.Controls.Grid grid = (System.Windows.Controls.Grid)host.Child;
+        System.Windows.Controls.Grid grid = sceneGrid;
 
         if (lightPreset == 0)
         {
@@ -422,8 +700,15 @@ public class Livery3DViewerForm : Form
         if (cloudAnimTimer != null)
         {
             cloudAnimTimer.Stop();
-            cloudAnimTimer.Dispose();
             cloudAnimTimer = null;
+        }
+        // Облачные контейнеры живут в фоне между кадрами (их не пересоздаём каждый
+        // кадр, см. PlaceCloud), поэтому при смене пресета их надо снять с фона явно —
+        // иначе небо предыдущего пресета останется висеть под новым.
+        if (bgCanvas != null)
+        {
+            for (int i = 0; i < activeCloudBanks.Count; i++)
+                if (activeCloudBanks[i].Visual != null) bgCanvas.Children.Remove(activeCloudBanks[i].Visual);
         }
         activeCloudBanks.Clear();
         passClouds.Clear();
@@ -511,9 +796,9 @@ public class Livery3DViewerForm : Form
 
 
 
-        cloudAnimTimer = new System.Windows.Forms.Timer();
-        cloudAnimTimer.Interval = 33;
-        cloudAnimTimer.Tick += (s, e) => SortAndSyncClouds(true);
+        cloudAnimTimer = new DispatcherTimer();
+        cloudAnimTimer.Interval = TimeSpan.FromMilliseconds(33);
+        cloudAnimTimer.Tick += delegate { SortAndSyncClouds(true); };
         cloudAnimTimer.Start();
     }
 
@@ -646,10 +931,71 @@ public class Livery3DViewerForm : Form
     }
 
 
+    // Декоративные слои фона (дымка, солнце, лучи, молнии, звёзды) пересобираются
+    // каждый кадр — они зависят от положения камеры. Облачные контейнеры, наоборот,
+    // создаются один раз в UpdateVolumetricClouds и в кадре только двигаются:
+    // раньше кадр делал bgCanvas.Children.Clear() и заново парентил до 24 Canvas по
+    // 28 эллипсов 30 раз в секунду (находка 5 аудита). Порядок слоёв задаётся
+    // ZIndex, потому что облака остаются в коллекции между кадрами.
+    private void RemoveBackgroundDecor()
+    {
+        if (bgCanvas == null) return;
+        for (int i = 0; i < decorLayers.Count; i++) bgCanvas.Children.Remove(decorLayers[i]);
+        decorLayers.Clear();
+    }
+
+    private void AddBackgroundDecor(System.Windows.UIElement el, int z)
+    {
+        if (el == null || bgCanvas == null) return;
+        System.Windows.Controls.Panel.SetZIndex(el, z);
+        bgCanvas.Children.Add(el);
+        decorLayers.Add(el);
+    }
+
+    private void PlaceCloud(System.Windows.Controls.Canvas visual, double cx, double cy)
+    {
+        if (visual == null || bgCanvas == null) return;
+        System.Windows.Controls.Canvas.SetLeft(visual, cx - visual.Width * 0.5);
+        System.Windows.Controls.Canvas.SetTop(visual, cy - visual.Height * 0.5);
+        visual.Visibility = System.Windows.Visibility.Visible;
+        if (visual.Parent == null)
+        {
+            System.Windows.Controls.Panel.SetZIndex(visual, 0);
+            bgCanvas.Children.Add(visual);
+        }
+    }
+
+    // Облако ушло за край проекции (или камера отвернулась) — прячем его, но не
+    // выбрасываем из дерева: пере-парентинг дороже, чем смена Visibility.
+    private static void HideCloud(System.Windows.Controls.Canvas visual)
+    {
+        if (visual == null) return;
+        visual.Visibility = System.Windows.Visibility.Collapsed;
+    }
+
+    // Слой солнечных лучей и его размытие создаются один раз: новый BlurEffect на слой
+    // размером с окно в каждом кадре был одной из причин 30-кратной перестройки неба
+    // (находка 5 аудита). Содержимое слоя (сами лучи) пересобирается в кадре — оно
+    // зависит от положения солнца и контуров облаков.
+    private System.Windows.Controls.Canvas GetShaftsLayer(double w, double h)
+    {
+        if (bgShaftsLayer == null)
+        {
+            bgShaftsLayer = new System.Windows.Controls.Canvas();
+            bgShaftsLayer.IsHitTestVisible = false;
+            System.Windows.Media.Effects.BlurEffect blur = new System.Windows.Media.Effects.BlurEffect();
+            blur.Radius = 28.0;
+            bgShaftsLayer.Effect = blur;
+        }
+        bgShaftsLayer.Width = w;
+        bgShaftsLayer.Height = h;
+        return bgShaftsLayer;
+    }
+
     private void RenderBackgroundDecor()
     {
         if (bgCanvas == null) return;
-        bgCanvas.Children.Clear();
+        RemoveBackgroundDecor();
         double w = bgCanvas.ActualWidth > 0 ? bgCanvas.ActualWidth : 840;
         double h = bgCanvas.ActualHeight > 0 ? bgCanvas.ActualHeight : 600;
 
@@ -664,12 +1010,12 @@ public class Livery3DViewerForm : Form
             for (double x = offX; x < w; x += step)
             {
                 System.Windows.Shapes.Line ln = new System.Windows.Shapes.Line() { X1 = x, Y1 = 0, X2 = x, Y2 = h, Stroke = gridBrush, StrokeThickness = 1 };
-                bgCanvas.Children.Add(ln);
+                AddBackgroundDecor(ln, -10);
             }
             for (double y = offY; y < h; y += step)
             {
                 System.Windows.Shapes.Line ln = new System.Windows.Shapes.Line() { X1 = 0, Y1 = y, X2 = w, Y2 = y, Stroke = gridBrush, StrokeThickness = 1 };
-                bgCanvas.Children.Add(ln);
+                AddBackgroundDecor(ln, -10);
             }
 
             double cx = w / 2.0 + WrapAngle180(-orbitYaw) * 0.35;
@@ -687,7 +1033,7 @@ public class Livery3DViewerForm : Form
                 };
                 System.Windows.Controls.Canvas.SetLeft(el, cx - r);
                 System.Windows.Controls.Canvas.SetTop(el, cy - r);
-                bgCanvas.Children.Add(el);
+                AddBackgroundDecor(el, -10);
             }
         }
         else if (lightPreset == 1)
@@ -713,7 +1059,7 @@ public class Livery3DViewerForm : Form
                 };
                 System.Windows.Controls.Canvas.SetLeft(groundDeck, -2);
                 System.Windows.Controls.Canvas.SetTop(groundDeck, deckTop);
-                bgCanvas.Children.Add(groundDeck);
+                AddBackgroundDecor(groundDeck, -40);
             }
 
             // 2. Всегда считаем экранную проекцию солнца (210°, 14°) без жёсткой обрезки по краям окна
@@ -745,7 +1091,7 @@ public class Livery3DViewerForm : Form
                 System.Windows.Shapes.Ellipse bigGlow = new System.Windows.Shapes.Ellipse() { Width = 640, Height = 640, Fill = atmoGlow };
                 System.Windows.Controls.Canvas.SetLeft(bigGlow, sx - 320);
                 System.Windows.Controls.Canvas.SetTop(bigGlow, sy - 320);
-                bgCanvas.Children.Add(bigGlow);
+                AddBackgroundDecor(bigGlow, -30);
 
                 byte coreAlpha = (byte)((255 - sunOcclusion * 90) * sunVisibility);
                 System.Windows.Media.RadialGradientBrush coreBrush = new System.Windows.Media.RadialGradientBrush();
@@ -756,7 +1102,7 @@ public class Livery3DViewerForm : Form
                 System.Windows.Shapes.Ellipse sunCore = new System.Windows.Shapes.Ellipse() { Width = 58, Height = 58, Fill = coreBrush };
                 System.Windows.Controls.Canvas.SetLeft(sunCore, sx - 29);
                 System.Windows.Controls.Canvas.SetTop(sunCore, sy - 29);
-                bgCanvas.Children.Add(sunCore);
+                AddBackgroundDecor(sunCore, -29);
             }
 
             // 3. Облака + подповерхностное рассеивание (Silver Lining)
@@ -800,23 +1146,22 @@ public class Livery3DViewerForm : Form
                         };
                         System.Windows.Controls.Canvas.SetLeft(scatterGlow, cx - sw * 0.5);
                         System.Windows.Controls.Canvas.SetTop(scatterGlow, cy - sh * 0.5);
-                        bgCanvas.Children.Add(scatterGlow);
+                        AddBackgroundDecor(scatterGlow, -10);
                     }
 
-                    System.Windows.Controls.Canvas.SetLeft(cb.Visual, cx - cb.Visual.Width * 0.5);
-                    System.Windows.Controls.Canvas.SetTop(cb.Visual, cy - cb.Visual.Height * 0.5);
-                    bgCanvas.Children.Add(cb.Visual);
+                    PlaceCloud(cb.Visual, cx, cy);
+                }
+                else
+                {
+                    HideCloud(cb.Visual);
                 }
             }
 
             // 4. Плавные переливающиеся саншафты (мягкие световые конусы с рассеиванием вдоль и поперёк луча)
             if (sunVisibility > 0.02 && cloudScreenBounds.Count > 0)
             {
-                System.Windows.Controls.Canvas shaftsLayer = new System.Windows.Controls.Canvas();
-                shaftsLayer.Width = w;
-                shaftsLayer.Height = h;
-                shaftsLayer.IsHitTestVisible = false;
-                shaftsLayer.Effect = new System.Windows.Media.Effects.BlurEffect() { Radius = 28.0 };
+                System.Windows.Controls.Canvas shaftsLayer = GetShaftsLayer(w, h);
+                shaftsLayer.Children.Clear();
 
                 int numRays = 72;
                 double maxRayLen = Math.Sqrt(w * w + h * h) * 1.25;
@@ -899,7 +1244,7 @@ public class Livery3DViewerForm : Form
                 }
 
                 if (shaftsLayer.Children.Count > 0)
-                    bgCanvas.Children.Add(shaftsLayer);
+                    AddBackgroundDecor(shaftsLayer, 20);
             }
         }
 
@@ -926,7 +1271,7 @@ public class Livery3DViewerForm : Form
                     };
                     System.Windows.Controls.Canvas.SetLeft(star, sx);
                     System.Windows.Controls.Canvas.SetTop(star, sy);
-                    bgCanvas.Children.Add(star);
+                    AddBackgroundDecor(star, -22);
                 }
             }
 
@@ -939,7 +1284,7 @@ public class Livery3DViewerForm : Form
                 System.Windows.Shapes.Ellipse glow = new System.Windows.Shapes.Ellipse() { Width = 170, Height = 170, Fill = moonGlow };
                 System.Windows.Controls.Canvas.SetLeft(glow, mx - 85);
                 System.Windows.Controls.Canvas.SetTop(glow, my - 85);
-                bgCanvas.Children.Add(glow);
+                AddBackgroundDecor(glow, -20);
 
                 System.Windows.Shapes.Ellipse moon = new System.Windows.Shapes.Ellipse()
                 {
@@ -949,7 +1294,7 @@ public class Livery3DViewerForm : Form
                 };
                 System.Windows.Controls.Canvas.SetLeft(moon, mx - 22);
                 System.Windows.Controls.Canvas.SetTop(moon, my - 22);
-                bgCanvas.Children.Add(moon);
+                AddBackgroundDecor(moon, -19);
             }
         }
         else
@@ -973,7 +1318,7 @@ public class Livery3DViewerForm : Form
                 System.Windows.Shapes.Ellipse flashHalo = new System.Windows.Shapes.Ellipse() { Width = 1150, Height = 820, Fill = deepBlueGlow };
                 System.Windows.Controls.Canvas.SetLeft(flashHalo, lx - 575);
                 System.Windows.Controls.Canvas.SetTop(flashHalo, ly - 380);
-                bgCanvas.Children.Add(flashHalo);
+                AddBackgroundDecor(flashHalo, -20);
             }
 
             // 2. Грозовые тучи
@@ -983,9 +1328,11 @@ public class Livery3DViewerForm : Form
                 double cx, cy;
                 if (ProjectSkyObject(cb.Yaw, cb.Pitch, w, h, out cx, out cy))
                 {
-                    System.Windows.Controls.Canvas.SetLeft(cb.Visual, cx - cb.Visual.Width * 0.5);
-                    System.Windows.Controls.Canvas.SetTop(cb.Visual, cy - cb.Visual.Height * 0.5);
-                    bgCanvas.Children.Add(cb.Visual);
+                    PlaceCloud(cb.Visual, cx, cy);
+                }
+                else
+                {
+                    HideCloud(cb.Visual);
                 }
             }
 
@@ -1004,7 +1351,7 @@ public class Livery3DViewerForm : Form
                 System.Windows.Shapes.Ellipse cloudBreak = new System.Windows.Shapes.Ellipse() { Width = 460, Height = 340, Fill = breakGlow };
                 System.Windows.Controls.Canvas.SetLeft(cloudBreak, lx - 230);
                 System.Windows.Controls.Canvas.SetTop(cloudBreak, ly - 150);
-                bgCanvas.Children.Add(cloudBreak);
+                AddBackgroundDecor(cloudBreak, 10);
 
                 Random boltRnd = new Random(lightningSeed);
                 System.Windows.Media.PointCollection mainPts = new System.Windows.Media.PointCollection();
@@ -1039,7 +1386,7 @@ public class Livery3DViewerForm : Form
                             Stroke = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb((byte)(lightningFlashAlpha * 110), 80, 130, 255)),
                             StrokeThickness = 2.4
                         };
-                        bgCanvas.Children.Add(branchGlow);
+                        AddBackgroundDecor(branchGlow, 30);
 
                         System.Windows.Shapes.Polyline branchCore = new System.Windows.Shapes.Polyline()
                         {
@@ -1047,7 +1394,7 @@ public class Livery3DViewerForm : Form
                             Stroke = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb((byte)(lightningFlashAlpha * 215), 225, 238, 255)),
                             StrokeThickness = 0.85
                         };
-                        bgCanvas.Children.Add(branchCore);
+                        AddBackgroundDecor(branchCore, 31);
                     }
                 }
 
@@ -1059,7 +1406,7 @@ public class Livery3DViewerForm : Form
                     StrokeThickness = 6.5,
                     StrokeLineJoin = System.Windows.Media.PenLineJoin.Round
                 };
-                bgCanvas.Children.Add(outerGlow);
+                AddBackgroundDecor(outerGlow, 30);
 
                 // Тонкое ослепительно-белое ядро молнии (1.5 px)
                 System.Windows.Shapes.Polyline coreBolt = new System.Windows.Shapes.Polyline()
@@ -1069,7 +1416,7 @@ public class Livery3DViewerForm : Form
                     StrokeThickness = 1.5,
                     StrokeLineJoin = System.Windows.Media.PenLineJoin.Round
                 };
-                bgCanvas.Children.Add(coreBolt);
+                AddBackgroundDecor(coreBolt, 31);
             }
         }
     }
@@ -1158,37 +1505,59 @@ public class Livery3DViewerForm : Form
         System.Windows.Media.Media3D.Vector3D look = new System.Windows.Media.Media3D.Vector3D(-x, -y, -z);
         look.Normalize();
         camera.LookDirection = look;
-    camera.UpDirection = new System.Windows.Media.Media3D.Vector3D(0, 1, 0);
-    SortAndSyncClouds(false);
-    RenderBackgroundDecor();
-}
+        camera.UpDirection = new System.Windows.Media.Media3D.Vector3D(0, 1, 0);
+        // В анимированных пресетах («Солнце», «Гроза») фон и так пересобирается
+        // таймером 30 раз в секунду, и вызывать его ещё и на каждое событие движения
+        // мыши — двойная работа (находка 5 аудита). У «Студии» и «Ночи» таймера нет.
+        if (lightPreset == 0 || lightPreset == 2)
+        {
+            SortAndSyncClouds(false);
+            RenderBackgroundDecor();
+        }
+    }
 
 
 private void LoadModelAndTexture()
         {
-            System.Windows.Controls.Grid grid = (System.Windows.Controls.Grid)host.Child;
+            System.Windows.Controls.Grid grid = sceneGrid;
             if (lblMissingModel != null) { grid.Children.Remove(lblMissingModel); lblMissingModel = null; }
             if (modelVisual != null) { viewport.Children.Remove(modelVisual); modelVisual = null; }
+            // model обнуляем вместе с modelVisual: раньше поле продолжало указывать на
+            // модель, которой уже нет в сцене, и «Открыть свою текстуру» ставила
+            // материал «в пустоту» молча (находка 3 аудита).
+            model = null;
+            textureBrush = null;
+            sceneNoteTexture = "";
 
-            string fbxPath = FindReferenceModel(entry.Aircraft);
+            // Борт берём из фактического выбора в списке: у ливреи с неопределённым
+            // бортом в entry.Aircraft лежит «Не определен», и модель бы не нашлась,
+            // хотя пользователю показан FA-26B (находка 6 аудита).
+            string aircraft = (cmbModelSelect != null && !string.IsNullOrEmpty(cmbModelSelect.SelectedText))
+                ? cmbModelSelect.SelectedText : entry.Aircraft;
+
+            string fbxPath = FindReferenceModel(aircraft);
             if (string.IsNullOrEmpty(fbxPath) || !File.Exists(fbxPath))
             {
                 lblMissingModel = new System.Windows.Controls.TextBlock();
-                lblMissingModel.Text = "Референс-модель для борта \"" + entry.Aircraft + "\" не найдена.\n" +
-                          "Ожидаемый путь: %LOCALAPPDATA%\\VTOL_QoL\\models\\" + entry.Aircraft + ".fbx\n" +
+                lblMissingModel.Text = "Референс-модель для борта \"" + aircraft + "\" не найдена.\n" +
+                          "Ожидаемый путь: %LOCALAPPDATA%\\VTOL_QoL\\models\\" + aircraft + ".fbx\n" +
                           "Положите туда экспортированную модель самолета (FBX), чтобы включить 3D-просмотр.";
-                lblMissingModel.Foreground = System.Windows.Media.Brushes.OrangeRed;
-                lblMissingModel.FontSize = 16;
+                // Цвет и кегль — из темы: раньше это было единственное место в окне с
+                // сырыми OrangeRed и 16 вместо палитры и TitleSize (находка 12 аудита).
+                lblMissingModel.Foreground = VtolQol.Ui.UiTheme.WarnBrush;
+                lblMissingModel.FontSize = VtolQol.Ui.UiTheme.TitleSize;
                 lblMissingModel.TextWrapping = System.Windows.TextWrapping.Wrap;
                 lblMissingModel.Margin = new System.Windows.Thickness(20);
                 grid.Children.Add(lblMissingModel);
+                sceneNoteAircraft = "";
+                RefreshSceneNote();
                 return;
             }
 
         FbxMeshData meshData = FbxLoader.Load(fbxPath);
         if (meshData == null)
         {
-            MessageBox.Show("Не удалось прочитать FBX-файл модели: " + fbxPath, "Ошибка 3D-просмотра", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            VtolQol.Ui.UiMessageBox.Show(this, "Не удалось прочитать FBX-файл модели: " + fbxPath, "Ошибка 3D-просмотра", false);
             return;
         }
 
@@ -1196,7 +1565,15 @@ private void LoadModelAndTexture()
 
         System.Windows.Media.Brush matBrush;
         string texPath = !string.IsNullOrEmpty(entry.TexturePath) && File.Exists(entry.TexturePath) ? entry.TexturePath : null;
-        if (texPath != null)
+        if (customTextureBrush != null)
+        {
+            // Своя текстура главнее текстуры ливреи и переживает перезагрузку модели
+            // (UV-слой/Flip Y/смена борта): раньше материал каждый раз собирался из
+            // entry.TexturePath, и своя текстура пропадала без предупреждения
+            // (находка 3 аудита).
+            matBrush = customTextureBrush;
+        }
+        else if (texPath != null)
         {
             try
             {
@@ -1207,14 +1584,27 @@ private void LoadModelAndTexture()
                 textureBrush.TileMode = System.Windows.Media.TileMode.Tile;
                 matBrush = textureBrush;
             }
-            catch
+            catch (Exception ex)
             {
-                matBrush = System.Windows.Media.Brushes.LightGray;
+                // Текстуры ливрей у VTOL VR бывают обфусцированы, и LiveryParser
+                // бросает «Формат .png зашифрован». Раньше это молча давало серую
+                // модель — выглядело как «3D-просмотр не работает» (находка 4).
+                // В лог пишем один раз на путь, а строку на сцене держим всегда: она
+                // объясняет, почему корпус без текстуры.
+                if (reportedBadTexture != texPath)
+                {
+                    reportedBadTexture = texPath;
+                    AppLogger.Error("VIEWER3D", texPath, ex);
+                }
+                matBrush = VtolQol.Ui.UiTheme.GlassLoBrush;
+                sceneNoteTexture = "Текстура ливреи не прочитана (зашифрована или повреждена) — показан корпус без текстуры.";
             }
         }
         else
         {
-            matBrush = System.Windows.Media.Brushes.LightGray;
+            // Текстуры нет вовсе: корпус без текстуры, но кистью темы, а не сырым
+            // Brushes.LightGray (находка 12 аудита).
+            matBrush = VtolQol.Ui.UiTheme.GlassLoBrush;
         }
 
         System.Windows.Media.Media3D.Model3DGroup group = new System.Windows.Media.Media3D.Model3DGroup();
@@ -1256,6 +1646,23 @@ private void LoadModelAndTexture()
         viewport.Children.Add(modelVisual);
 
         BuildAircraftLights(meshData);
+
+        // От разобранного FBX после сборки сцены нужны только вершины корпуса
+        // (к ним привязываются лампы) и список маркеров огней — всё остальное
+        // (детали, стекло, индексы, UV) висело второй копией геометрии до закрытия
+        // окна (находка 16 аудита).
+        FbxMeshData slim = new FbxMeshData();
+        slim.Body.Vertices = meshData.Body.Vertices;
+        slim.Lights = meshData.Lights;
+        lastLoadedMeshData = slim;
+
+        // Борт не определён — говорим об этом честно: показан FA-26B, но в ливрею
+        // это не записано, и после перезапуска менеджер снова покажет «Не определен»
+        // (находка 6 аудита).
+        sceneNoteAircraft = aircraftUnknown
+            ? "Борт ливреи не определён — показан FA-26B. Выберите настоящий борт в списке «Борт:»."
+            : "";
+        RefreshSceneNote();
     }
 
     private FbxMeshData lastLoadedMeshData;
@@ -1267,7 +1674,6 @@ private void LoadModelAndTexture()
         if (navLightTimer != null)
         {
             navLightTimer.Stop();
-            navLightTimer.Dispose();
             navLightTimer = null;
         }
         strobeBrushes.Clear();
@@ -1293,9 +1699,10 @@ private void LoadModelAndTexture()
             FbxLightMarker lm = meshData.Lights[i];
             System.Windows.Media.Media3D.Point3D rawPos = lm.Position;
             System.Windows.Media.Media3D.Point3D pos = SnapToWingSurface(meshData.Body.Vertices, rawPos, lm.Kind);
-            AppLogger.Log("LIGHT_SNAP", string.Format("[{0}] {1}: Raw=({2:F3},{3:F3},{4:F3}) -> Snapped=({5:F3},{6:F3},{7:F3})",
-                entry != null ? entry.Aircraft : "?", lm.Kind,
-                rawPos.X, rawPos.Y, rawPos.Z, pos.X, pos.Y, pos.Z));
+            if (FbxVerbose())
+                AppLogger.Log("LIGHT_SNAP", string.Format("[{0}] {1}: Raw=({2:F3},{3:F3},{4:F3}) -> Snapped=({5:F3},{6:F3},{7:F3})",
+                    entry != null ? entry.Aircraft : "?", lm.Kind,
+                    rawPos.X, rawPos.Y, rawPos.Z, pos.X, pos.Y, pos.Z));
 
 
 
@@ -1372,23 +1779,24 @@ private void LoadModelAndTexture()
             }
             else if (lm.Kind == "Landing" && landingLightEnabled)
             {
-                if (!isDay)
-                {
-                    System.Windows.Media.Color lampCol = System.Windows.Media.Color.FromRgb(255, 250, 232);
-                    AddLightBulb(lightsGroup, bulbMesh, pos, 0.014, lampCol);
-                    AddLightBulb(lightsGroup, bulbMesh, pos, 0.034,
-                        System.Windows.Media.Color.FromArgb(isNightOrStorm ? (byte)95 : (byte)45, 255, 244, 205));
+                // Днём фара тоже рисуется, только слабым ореолом (45): раньше весь
+                // блок был завёрнут в if (!isDay), и в пресете «Солнце» кнопка LAND
+                // не меняла на сцене ничего — она переключалась, а сцена нет
+                // (находка 11 аудита).
+                System.Windows.Media.Color lampCol = System.Windows.Media.Color.FromRgb(255, 250, 232);
+                AddLightBulb(lightsGroup, bulbMesh, pos, 0.014, lampCol);
+                AddLightBulb(lightsGroup, bulbMesh, pos, 0.034,
+                    System.Windows.Media.Color.FromArgb(isNightOrStorm ? (byte)95 : (byte)45, 255, 244, 205));
 
-                    if (isNightOrStorm)
-                    {
-                        System.Windows.Media.Media3D.PointLight nosePt = new System.Windows.Media.Media3D.PointLight(
-                            System.Windows.Media.Color.FromRgb(210, 198, 165),
-                            new System.Windows.Media.Media3D.Point3D(pos.X, pos.Y - 0.04, pos.Z + 0.12));
-                        nosePt.Range = 0.85;
-                        nosePt.ConstantAttenuation = 0.5;
-                        nosePt.LinearAttenuation = 1.8;
-                        lightsGroup.Children.Add(nosePt);
-                    }
+                if (isNightOrStorm)
+                {
+                    System.Windows.Media.Media3D.PointLight nosePt = new System.Windows.Media.Media3D.PointLight(
+                        System.Windows.Media.Color.FromRgb(210, 198, 165),
+                        new System.Windows.Media.Media3D.Point3D(pos.X, pos.Y - 0.04, pos.Z + 0.12));
+                    nosePt.Range = 0.85;
+                    nosePt.ConstantAttenuation = 0.5;
+                    nosePt.LinearAttenuation = 1.8;
+                    lightsGroup.Children.Add(nosePt);
                 }
             }
         }
@@ -1400,9 +1808,9 @@ private void LoadModelAndTexture()
 
         if (strobeBrushes.Count > 0)
         {
-            navLightTimer = new System.Windows.Forms.Timer();
-            navLightTimer.Interval = 40;
-            navLightTimer.Tick += (s, e) => StepAircraftLights();
+            navLightTimer = new DispatcherTimer();
+            navLightTimer.Interval = TimeSpan.FromMilliseconds(40);
+            navLightTimer.Tick += delegate { StepAircraftLights(); };
             navLightTimer.Start();
         }
     }
@@ -1590,9 +1998,10 @@ private void AddLightBulb(System.Windows.Media.Media3D.Model3DGroup group, Syste
                 if (Math.Abs(mesh.Lights[i].Position.X) < 0.08) mesh.Lights[i].Kind = "NavWhite";
                 else mesh.Lights[i].Kind = mesh.Lights[i].Position.X > 0 ? "NavRed" : "NavGreen";
             }
-            AppLogger.Log("LIGHTS_NORM", string.Format("[{0}] Kind={1} -> Pos=({2:F3}, {3:F3}, {4:F3})",
-                entry != null ? entry.Aircraft : "?", mesh.Lights[i].Kind,
-                mesh.Lights[i].Position.X, mesh.Lights[i].Position.Y, mesh.Lights[i].Position.Z));
+            if (FbxVerbose())
+                AppLogger.Log("LIGHTS_NORM", string.Format("[{0}] Kind={1} -> Pos=({2:F3}, {3:F3}, {4:F3})",
+                    entry != null ? entry.Aircraft : "?", mesh.Lights[i].Kind,
+                    mesh.Lights[i].Position.X, mesh.Lights[i].Position.Y, mesh.Lights[i].Position.Z));
         }
     }
 
@@ -1618,9 +2027,19 @@ private void AddLightBulb(System.Windows.Media.Media3D.Model3DGroup group, Syste
 
     private void OpenCustomTexture()
     {
-        using (OpenFileDialog ofd = new OpenFileDialog() { Filter = "Изображения (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg" })
+        // Модель проверяем ДО диалога: раньше пользователь выбирал файл, и если
+        // модель не загрузилась, не происходило ничего — ни сообщения, ни лога
+        // (находка 3 аудита).
+        if (model == null)
         {
-            if (ofd.ShowDialog() == DialogResult.OK && model != null)
+            VtolQol.Ui.UiMessageBox.Show(this, "Сначала загрузите модель борта: текстура накладывается на корпус в сцене.", "3D-просмотр", false);
+            return;
+        }
+
+        Microsoft.Win32.OpenFileDialog ofd = new Microsoft.Win32.OpenFileDialog();
+        ofd.Filter = "Изображения (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg";
+        {
+            if (ofd.ShowDialog(this) == true)
             {
                 try
                 {
@@ -1633,13 +2052,16 @@ private void AddLightBulb(System.Windows.Media.Media3D.Model3DGroup group, Syste
                     br.ViewportUnits = System.Windows.Media.BrushMappingMode.Absolute;
                     br.Viewport = new System.Windows.Rect(0, 0, 1, 1);
                     br.TileMode = System.Windows.Media.TileMode.Tile;
+                    // Запоминаем свою текстуру в поле: иначе её стирает следующий же
+                    // LoadModelAndTexture (UV-слой, Flip Y, смена борта) — находка 3.
+                    customTextureBrush = br;
                     System.Windows.Media.Media3D.DiffuseMaterial mat = new System.Windows.Media.Media3D.DiffuseMaterial(br);
                     model.Material = mat;
                     model.BackMaterial = mat;
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("Не удалось загрузить текстуру: " + ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    VtolQol.Ui.UiMessageBox.Show(this, "Не удалось загрузить текстуру: " + ex.Message, "Ошибка", false);
                 }
             }
         }

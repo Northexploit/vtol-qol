@@ -1,0 +1,81 @@
+<ui:ChromeWindow x:Class="VtolQol.Ui.FlightLogbookWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="VTOL QoL — Журнал боевых вылетов"
+                 Caption="ЖУРНАЛ ВЫЛЕТОВ"
+                 Width="1060" Height="640"
+                 MinWidth="880" MinHeight="500"
+                 ShowMaximize="True"
+                 ResizeMode="CanResize"
+                 WindowStartupLocation="CenterOwner">
+
+    <!-- ПОРТРЕТ FlightLogbookForm: сводка в карточке «СВОДКА», таблица вылетов
+         в карточке «ВЫЛЕТЫ», действия в нижней панели. Заголовок вида
+         «/// ... ///» убран: он дублировал подпись шапки и «съедал» строку. -->
+
+    <Grid Margin="14,8,14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="58" />
+        </Grid.RowDefinitions>
+
+        <!-- === СВОДКА === -->
+        <ui:GlassCard Grid.Row="0" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="СВОДКА">
+            <StackPanel>
+                <TextBlock x:Name="lblSummary"
+                           TextWrapping="Wrap"
+                           FontFamily="{x:Static ui:UiTheme.MonoFamily}"
+                           FontWeight="Bold"
+                           Foreground="{x:Static ui:UiTheme.CyanBrush}" />
+                <TextBlock x:Name="lblSubStats" Margin="0,6,0,0"
+                           TextWrapping="Wrap"
+                           FontFamily="{x:Static ui:UiTheme.MonoFamily}"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}" />
+            </StackPanel>
+        </ui:GlassCard>
+
+        <!-- === ВЫЛЕТЫ === -->
+        <ui:GlassCard Grid.Row="1" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="ВЫЛЕТЫ">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <!-- Пустое состояние: без подсказки пустая таблица выглядела как
+                     сломанный журнал, а не как «вылетов ещё не было». -->
+                <TextBlock x:Name="lblEmpty" Grid.Row="0" Margin="0,0,0,8"
+                           Visibility="Collapsed"
+                           TextWrapping="Wrap"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextMuteBrush}"
+                           Text="Журнал пока пуст — записи появятся после первого вылета в VTOL VR (трекер пишет их в flight_logbook.txt)." />
+                <ui:UiTable x:Name="lvLog" Grid.Row="1" />
+            </Grid>
+        </ui:GlassCard>
+
+        <!-- === ДЕЙСТВИЯ === -->
+        <ui:GlassCard Grid.Row="2" Padding="12,13">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal">
+                    <ui:GlowButton x:Name="btnRefresh" Content="Обновить" Kind="Ghost" Width="120" Height="32" />
+                    <ui:GlowButton x:Name="btnExport" Content="Экспорт отчета" Kind="Ghost" Width="145" Height="32" Margin="10,0,0,0" />
+                    <ui:GlowButton x:Name="btnClear" Content="Очистить журнал" Kind="Danger" Width="145" Height="32" Margin="10,0,0,0" />
+                </StackPanel>
+                <ui:GlowButton x:Name="btnClose" Grid.Column="2" Content="Закрыть" Kind="Quiet"
+                               Width="130" Height="32" HorizontalAlignment="Right" />
+            </Grid>
+        </ui:GlassCard>
+    </Grid>
+</ui:ChromeWindow>

@@ -115,6 +115,15 @@ public class OpenGLRadarControl : Control
     private double lastJamSurgeT = -99.0;
     private string lastJamBanner = "";
 
+    // Счётчик отрисованных кадров. Нужен проверке: RenderTargetBitmap не
+    // видит содержимое WinForms-контрола (airspace), поэтому судить о
+    // работоспособности 3D можно только по факту вызовов GL-кадра.
+    public int FrameCount = 0;
+    // Последняя ошибка кадра: catch в OnPaint раньше глотал её молча, из-за
+    // чего сломанный кадр выглядел как «ничего не нарисовано». Проба читает
+    // это поле и считает ошибку дефектом.
+    public Exception LastPaintError = null;
+
     public Func<DebriefSession> GetSession;
     public Func<double> GetCurrentTime;
     public Func<double> GetCamX;
@@ -125,7 +134,18 @@ public class OpenGLRadarControl : Control
     public Func<double> GetRoll;
     public Func<bool> GetShowTerrain;
     public Func<bool> GetShowBeams;
+    // Пушечный огонь (пули/снаряды) — слой, как и в 2D-карте.
+    public Func<bool> GetShowTracers;
     public Func<bool> GetShowAllies;
+    public Func<bool> GetShowHeat;
+    // Погодный слой 3D: штрихи ветра и осадки по данным файла сценария.
+    // Отключается из меню окна дебрифинга («Погода в 3D-виде»).
+    public Func<bool> GetShowWeather;
+
+    // Сколько погодных штрихов нарисовано в последнем кадре. Нужно пробе
+    // --ui-probe: содержимое WinForms-контрола не снимается в RenderTargetBitmap,
+    // поэтому «погода рисуется» доказывается числом, а не картинкой.
+    public int WeatherStrokes = 0;
     public Func<string> GetFollowId;
     public Func<bool> GetIsPlaying;
 
@@ -184,6 +204,15 @@ public class OpenGLRadarControl : Control
             wglDeleteContext(hrc);
             hrc = IntPtr.Zero;
         }
+        // Имена текстур и списков живут внутри контекста: после его удаления старые id
+        // недействительны. Без сброса кэшей на пересоздании окна (смена DPI, переезд в
+        // другой WindowsFormsHost) рельеф исчезал, а HUD-текстура «залипала» пустой,
+        // потому что код считал её уже размеченной под прежний размер.
+        hudTexId = 0;
+        hudTexW = 0;
+        hudTexH = 0;
+        terrainListId = 0;
+        cachedSession = null;
         if (hdc != IntPtr.Zero)
         {
             ReleaseDC(this.Handle, hdc);
@@ -457,6 +486,145 @@ public class OpenGLRadarControl : Control
         double ndcY = (y2 * f) / (-z2);
         return new PointF((float)((ndcX + 1.0) * 0.5 * w), (float)((1.0 - ndcY) * 0.5 * h));
     }
+    // Плотность боевых событий поверх рельефа. Это не декоративная заглушка:
+    // клетки считаются по WorldX/WorldY тех же TacticalEvent, что использует
+    // 2D-теплокарта, и рисуются полупрозрачными GL-квадратами на уровне моря.
+    private void DrawHeatmap3D(DebriefSession s)
+    {
+        if (s == null || s.Events == null || s.MapSizeMeters <= 100.0) return;
+        const int cells = 24;
+        int[,] hits = new int[cells, cells];
+        int max = 0;
+        foreach (TacticalEvent ev in s.Events)
+        {
+            if (double.IsNaN(ev.WorldX) || double.IsNaN(ev.WorldY)) continue;
+            double fx = (ev.WorldX - s.MapMinX) / s.MapSizeMeters;
+            double fy = (ev.WorldY - s.MapMinY) / s.MapSizeMeters;
+            int ix = (int)Math.Floor(fx * cells);
+            int iy = (int)Math.Floor(fy * cells);
+            if (ix < 0 || ix >= cells || iy < 0 || iy >= cells) continue;
+            hits[ix, iy]++;
+            if (hits[ix, iy] > max) max = hits[ix, iy];
+        }
+        if (max == 0) return;
+        double cell = s.MapSizeMeters * 0.001 / cells;
+        double minX = s.MapMinX * 0.001;
+        double minY = s.MapMinY * 0.001;
+        glDisable(GL_TEXTURE_2D);
+        glEnable(GL_BLEND);
+        glBegin(GL_QUADS);
+        for (int ix = 0; ix < cells; ix++)
+        {
+            for (int iy = 0; iy < cells; iy++)
+            {
+                if (hits[ix, iy] == 0) continue;
+                double q = (double)hits[ix, iy] / max;
+                byte r = (byte)Math.Min(255, 70 + q * 185);
+                byte g = (byte)Math.Min(220, 210 - q * 150);
+                byte a = (byte)Math.Min(120, 24 + q * 96);
+                double x0 = minX + ix * cell;
+                double x1 = x0 + cell;
+                double z0 = -(minY + iy * cell);
+                double z1 = z0 - cell;
+                glColor4ub(r, g, 35, a);
+                glVertex3d(x0, 0.08, z0);
+                glVertex3d(x1, 0.08, z0);
+                glVertex3d(x1, 0.08, z1);
+                glVertex3d(x0, 0.08, z1);
+            }
+        }
+        glEnd();
+        // ВАЖНО: состояние GL живёт до конца кадра, а OnPaint включает GL_BLEND один раз
+        // в начале. Раньше здесь стоял glDisable(GL_BLEND), и при включённом слое «ТЕПЛО»
+        // все нарисованные ПОСЛЕ теплокарты элементы (кольца ПВО, лучи, плашки бортов)
+        // теряли прозрачность и рисовались сплошными. Возвращаем режим, а не гасим его.
+        glEnable(GL_BLEND);
+    }
+
+    // =====================================================================
+    // === ПОГОДА В 3D-ВИДЕ =================================================
+    // =====================================================================
+    // Данные — те же, что у 2D-карты: DebriefSession.Weather* из файла сценария.
+    // Что рисуется:
+    //   • штрихи ветра — решётка коротких отрезков, которые сносятся по ветру
+    //     (направление точное, из windDir); глубина включена, поэтому штрихи
+    //     честно скрываются за рельефом;
+    //   • осадки — только если сценарий задал пресет САМ (тогда в файле есть
+    //     параметры); у встроенных пресетов игры в файле один id без описания,
+    //     поэтому «грозу» мы не выдумываем.
+    //
+    // Снос штрихов по ветру ускорен (VisualWindBoost): настоящие 1,5 м/с — это
+    // 1,5 мм в секунду в километровой сцене, движение было бы незаметно глазу.
+    // Числа в HUD и в плашке при этом показываются настоящие.
+    private const double VisualWindBoost = 60.0;
+
+    private void DrawWeather3D(DebriefSession s, double cx, double cy, double distKm, double curT)
+    {
+        WeatherStrokes = 0;
+        if (s == null || !s.WeatherKnown) return;
+        if (GetShowWeather != null && !GetShowWeather()) return;
+        if (s.WindSpeedMs < 0.4) return;   // штиль: штрихов нет, чтобы не рябило в глазах
+
+        double speedKm = s.WindSpeedMs * 0.001 * VisualWindBoost;
+        double downwindRad = (s.WindDirDeg + 180.0) * Math.PI / 180.0;   // стрелка — КУДА дует
+        double wx = Math.Sin(downwindRad);
+        double wy = Math.Cos(downwindRad);
+
+        double span = Math.Max(14.0, Math.Min(150.0, distKm * 1.9));
+        const int n = 14;
+        double cell = span / n;
+        double streakLen = 0.35 + Math.Min(1.7, s.WindSpeedMs * 0.45);
+        int alpha = (int)Math.Max(30.0, Math.Min(100.0, 28.0 + s.WindSpeedMs * 16.0));
+
+        glDisable(GL_TEXTURE_2D);
+        glLineWidth(1.0f);
+        glColor4ub(196, 226, 244, (byte)alpha);
+        glBegin(GL_LINES);
+        for (int j = 0; j < n; j++)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                double h1 = Hash01(i * 73 + j * 149);
+                double h2 = Hash01(i * 31 + j * 197 + 7);
+                // Снос с заворачиванием в собственную ячейку: штрихи текут по ветру,
+                // но решётка не расползается и не оставляет «дыр».
+                double drift = (curT * speedKm + h1 * cell) % cell - cell * 0.5;
+                double ax = cx - span * 0.5 + (i + 0.5) * cell + wx * drift;
+                double ay = cy - span * 0.5 + (j + 0.5) * cell + wy * drift;
+                double alt = 0.18 + h2 * 1.5;
+                glVertex3d(ax, alt, -ay);
+                glVertex3d(ax + wx * streakLen, alt, -(ay + wy * streakLen));
+                WeatherStrokes++;
+            }
+        }
+        glEnd();
+
+        // Осадки: короткие штрихи, падающие с высоты и слегка сносимые ветром.
+        if (s.WeatherPrecipitation > 0.05)
+        {
+            double fallSpan = 1.3;
+            int drops = (int)(60 + 340 * Math.Min(1.0, s.WeatherPrecipitation));
+            double dropLen = 0.12 + 0.10 * Math.Min(1.0, s.WeatherPrecipitation);
+            double slant = streakLen * 0.06;
+            glColor4ub(185, 215, 235, 110);
+            glBegin(GL_LINES);
+            for (int k = 0; k < drops; k++)
+            {
+                double h1 = Hash01(k * 3 + 11);
+                double h2 = Hash01(k * 3 + 12);
+                double h3 = Hash01(k * 3 + 13);
+                double rx = cx - span * 0.5 + h1 * span;
+                double ry = cy - span * 0.5 + h2 * span;
+                double fall = (curT * 1.7 + h3 * fallSpan) % fallSpan;
+                double top = 1.35 - fall;
+                glVertex3d(rx, top, -ry);
+                glVertex3d(rx + wx * slant, top - dropLen, -(ry + wy * slant));
+                WeatherStrokes++;
+            }
+            glEnd();
+        }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         if (hrc == IntPtr.Zero || this.Width <= 4 || this.Height <= 4) return;
@@ -466,7 +634,20 @@ public class OpenGLRadarControl : Control
         int w = this.Width;
         int h = this.Height;
         glViewport(0, 0, w, h);
-        glClearColor(0.035f, 0.065f, 0.085f, 1.0f);
+
+        // «Небо» и туман — в оттенке воды загруженной карты. В игре за краем
+        // heightmap только океан; прежние литералы (0.035, 0.065, 0.085) давали
+        // заметно другой цвет, и на горизонте читалась граница тайла. Цвет берём
+        // чуть темнее воды, чтобы горизонт не сливался с морем в одно пятно.
+        DebriefSession skySession = GetSession != null ? GetSession() : null;
+        float skyR = 0.035f, skyG = 0.065f, skyB = 0.085f;
+        if (skySession != null)
+        {
+            skyR = (skySession.WaterColor.R / 255f) * 0.72f;
+            skyG = (skySession.WaterColor.G / 255f) * 0.74f;
+            skyB = (skySession.WaterColor.B / 255f) * 0.80f;
+        }
+        glClearColor(skyR, skyG, skyB, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
@@ -474,8 +655,15 @@ public class OpenGLRadarControl : Control
         glEnable(GL_LINE_SMOOTH);
         glEnable(GL_FOG);
         glFogi(GL_FOG_MODE, GL_EXP2);
-        glFogf(GL_FOG_DENSITY, 0.0028f);
-        glFogfv(GL_FOG_COLOR, new float[] { 0.035f, 0.065f, 0.085f, 1.0f });
+        float fogDensity = 0.0028f;
+        // Туман из пресета погоды — только когда сценарий задал пресет САМ
+        // (у встроенных в файле один id без параметров). Слой погоды выключается
+        // тем же переключателем, что и остальная отрисовка погоды в 3D.
+        bool weatherOn = GetShowWeather == null || GetShowWeather();
+        if (weatherOn && skySession != null && skySession.WeatherKnown && skySession.WeatherFogDensity > 0.05)
+            fogDensity *= (float)(1.0 + Math.Min(3.0, skySession.WeatherFogDensity * 2.5));
+        glFogf(GL_FOG_DENSITY, fogDensity);
+        glFogfv(GL_FOG_COLOR, new float[] { skyR, skyG, skyB, 1.0f });
         double aspect = (double)w / Math.Max(1, h);
         double zNear = 0.2;
         double zFar = 650.0;
@@ -528,6 +716,11 @@ public class OpenGLRadarControl : Control
             for (double gy = Math.Floor(gMinY / 10.0) * 10.0; gy <= gMaxY; gy += 10.0)
             { glVertex3d(gMinX, 0.02, -gy); glVertex3d(gMaxX, 0.02, -gy); }
             glEnd();
+            // Погода — сразу над рельефом и под символами: это фон обстановки,
+            // а не тактический знак. Глубина включена, поэтому штрихи честно
+            // прячутся за горами и не рисуются поверх техники.
+            DrawWeather3D(s, cx, cy, distKm, curT);
+            if (GetShowHeat != null && GetShowHeat()) DrawHeatmap3D(s);
             bool showAllies = GetShowAllies == null || GetShowAllies();
             string followId = GetFollowId != null ? GetFollowId() : "";
             // 3D-кольца зон ПВО (SAM) и Bullseye на рельефе
@@ -561,6 +754,51 @@ public class OpenGLRadarControl : Control
                 DebriefSample st = ent.GetStateAt(curT);
                 if (st != null) liveById[ent.Id] = st;
             }
+            // Трассы пушечного огня — тактический слой поверх рельефа.
+            // Включаются тем же переключателем, что и в 2D-карте. Пули короткие,
+            // поэтому отрисовываем только активные в текущий момент сегменты.
+            if ((GetShowTracers == null || GetShowTracers()) && s.Tracers != null && s.Tracers.Count > 0)
+            {
+                glDisable(GL_DEPTH_TEST);
+                glLineWidth(1.4f);
+                foreach (DebriefTracer tr in s.Tracers)
+                {
+                    if (tr == null || tr.Track == null || tr.Track.Count < 2) continue;
+                    if (curT < tr.FirstTime || curT > tr.LastTime + 0.25) continue;
+                    glColor4ub(tr.Kind == "SHELL" ? (byte)255 : (byte)255,
+                               tr.Kind == "SHELL" ? (byte)176 : (byte)224,
+                               tr.Kind == "SHELL" ? (byte)70 : (byte)120, 190);
+                    glBegin(GL_LINE_STRIP);
+                    DebriefSample prevTp = null;
+                    for (int ti = 0; ti < tr.Track.Count; ti++)
+                    {
+                        DebriefSample tp = tr.Track[ti];
+                        if (tp.Time > curT + 0.05)
+                        {
+                            // Точки идут с шагом до секунды: без достройки до
+                            // текущего момента трассер «мигал» — активен, но
+                            // видна одна вершина, и линия не рисовалась вовсе.
+                            if (prevTp != null && tp.Time > prevTp.Time)
+                            {
+                                double k = (curT - prevTp.Time) / (tp.Time - prevTp.Time);
+                                if (k > 0.0 && k < 1.0)
+                                {
+                                    double ix = prevTp.X + (tp.X - prevTp.X) * k;
+                                    double iy = prevTp.Y + (tp.Y - prevTp.Y) * k;
+                                    double ialt = prevTp.Alt + (tp.Alt - prevTp.Alt) * k;
+                                    glVertex3d(ix * 0.001, ialt * 0.001, -iy * 0.001);
+                                }
+                            }
+                            break;
+                        }
+                        glVertex3d(tp.X * 0.001, tp.Alt * 0.001, -tp.Y * 0.001);
+                        prevTp = tp;
+                    }
+                    glEnd();
+                }
+                glEnable(GL_DEPTH_TEST);
+            }
+
             // Анимированный бегущий битовый шаблон для радарных захватов и РЭБ
             int shiftBits = ((int)(curT * 18.0)) & 15;
             ushort animPattern = (ushort)((0xF0F0 << shiftBits) | (0xF0F0 >> (16 - shiftBits)));
@@ -572,6 +810,9 @@ public class OpenGLRadarControl : Control
                 glDisable(GL_DEPTH_TEST);
                 foreach (TacticalBeam bm in s.Beams)
                 {
+                    // Восстановленные лучи (пуск/попадание вместо записи РЛС) в 3D не рисуем:
+                    // пунктир здесь означает РЕАЛЬНЫЙ захват радара из реплея.
+                    if (bm.Derived) continue;
                     if (curT < bm.StartTime || curT > bm.EndTime) continue;
                     double fx = bm.FromX, fy = bm.FromY;
                     double tx = bm.ToX, ty = bm.ToY;
@@ -798,13 +1039,20 @@ public class OpenGLRadarControl : Control
                             }
                             glEnd();
                         }
-                        // Подпись дистанции и TTI на лучах ракет [АРЛ]
-                        if (!string.IsNullOrEmpty(bm.FromName) && bm.FromName.StartsWith("[АРЛ]"))
+                        // Подпись дистанции и времени подлёта на лучах ракет.
+                        // Признак «источник — ракета» берём из поля луча (IsMissileSource), а не из
+                        // префикса имени: в префиксе теперь тип наведения (ИК/ОПТ/ПРР/SARH/АРЛ/ГПС).
+                        // Время считаем по РЕАЛЬНОЙ скорости источника из реплея (раньше стояла
+                        // константа «850 м/с», которой в данных нет). Нет скорости — только дальность.
+                        if (bm.IsMissileSource)
                         {
                             double distM = Math.Sqrt(Math.Pow(tx - fx, 2) + Math.Pow(ty - fy, 2) + Math.Pow(tz - fz, 2));
-                            int tti = Math.Max(1, (int)Math.Round(distM / 850.0));
+                            double srcSpeed = sFrom != null ? sFrom.Speed : 0.0;
+                            string arlText = srcSpeed > 5.0
+                                ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F1}km · {1}s", distM / 1000.0, Math.Max(1, (int)Math.Round(distM / srcSpeed)))
+                                : string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F1}km", distM / 1000.0);
                             PointF midPt = Project3DToScreen((fx + tx) * 0.5, (fy + ty) * 0.5, (fz + tz) * 0.5, cx, cy, groundCamAlt, distKm, yaw, pitch, w, h);
-                            arlLabels.Add(Tuple.Create("arl_" + bm.FromId, string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F1}km · {1}s", distM / 1000.0, tti), midPt, lc));
+                            arlLabels.Add(Tuple.Create("arl_" + bm.FromId, arlText, midPt, lc));
                         }
                     }
                 }
@@ -1057,10 +1305,12 @@ public class OpenGLRadarControl : Control
             UpdateJamContinuous(s, curT, isPlaying, showBeams, camXM, camYM, camAltM, liveById);
         }
         SwapBuffers(hdc);
+            FrameCount++;
         }
-        catch
+        catch (Exception ex)
         {
             // Исключение при отрисовке (например, битые данные повтора) не должно ронять UI.
+            LastPaintError = ex;
             try { wglMakeCurrent(IntPtr.Zero, IntPtr.Zero); } catch { }
         }
     }
@@ -1490,6 +1740,66 @@ public class OpenGLRadarControl : Control
             bool showAllies = GetShowAllies == null || GetShowAllies();
             string followId = GetFollowId != null ? GetFollowId() : "";
             List<RectangleF> occupied = new List<RectangleF>();
+            // Тактический HUD (12,12 … 357,~116) рисуется в эту же текстуру ПОЗЖЕ плашек и
+            // закрашивает их — его место помечаем занятым, чтобы подписи не уходили под панель.
+            occupied.Add(new RectangleF(8f, 8f, 357f, 116f));
+            // Метеоплашка 3D-вида рисуется позже плашек бортов, поэтому её место сразу
+            // помечаем занятым: подпись не должна уезжать под панель с погодой.
+            if (GetShowWeather == null || GetShowWeather())
+                occupied.Add(new RectangleF(Math.Max(8f, w - 342f), Math.Max(8f, h - 108f), 334f, 100f));
+            // Габариты техники в экранных пикселях. Подпись не должна накрывать ни чужую
+            // плашку, ни саму технику/вооружение: раньше «занятыми» считались только
+            // подписи и HUD, поэтому в тесной сцене плашка ложилась прямо на 3D-модель.
+            // Модели рисуются с масштабом, зависящим от дистанции (см. sc в отрисовке),
+            // поэтому габарит считается пересчётом соседней мировой точки, а не
+            // фиксированным числом пикселей: вблизи модель крупная, вдали — мелкая.
+            List<KeyValuePair<string, RectangleF>> iconRects = new List<KeyValuePair<string, RectangleF>>();
+            Dictionary<string, float> iconPads = new Dictionary<string, float>();
+            if (s != null && s.Entities != null)
+            {
+                double iconZoom = Math.Max(0.30, Math.Min(1.0, distKm / 22.0));
+                foreach (DebriefEntity iconEnt in s.Entities)
+                {
+                    if (!showAllies && !iconEnt.IsPlayer && iconEnt.Coalition == "Allies") continue;
+                    DebriefSample iconSt = iconEnt.GetStateAt(curT);
+                    if (iconSt == null) continue;
+
+                    string iconKey;
+                    double halfMeters;
+                    double iconAlt;
+                    if (iconEnt.Type == "Ground")
+                    {
+                        iconKey = "g_" + iconEnt.Id;
+                        double gsc = Math.Max(0.05, Math.Min(0.35, distKm * 0.010));
+                        halfMeters = Math.Max(25.0, gsc * 850.0);
+                        iconAlt = Math.Max(iconSt.Alt, s.GetGroundAltitudeAt(iconSt.X, iconSt.Y));
+                    }
+                    else if (iconEnt.Type == "Missile")
+                    {
+                        iconKey = "m_" + iconEnt.Id;
+                        halfMeters = Math.Max(30.0, 0.10 * iconZoom * 1700.0);
+                        iconAlt = iconSt.Alt;
+                    }
+                    else
+                    {
+                        iconKey = "a_" + iconEnt.Id;
+                        halfMeters = Math.Max(60.0, 0.16 * iconZoom * 2050.0);
+                        iconAlt = iconSt.Alt;
+                    }
+
+                    PointF ic = Project3DToScreen(iconSt.X, iconSt.Y, iconAlt, cx, cy, groundCamAlt, distKm, yaw, pitch, w, h);
+                    if (ic.X < -80f || ic.X > w + 80 || ic.Y < -80f || ic.Y > h + 80) continue;
+                    PointF icEdge = Project3DToScreen(iconSt.X + halfMeters, iconSt.Y + halfMeters, iconAlt,
+                        cx, cy, groundCamAlt, distKm, yaw, pitch, w, h);
+                    float icHalf = (float)Math.Sqrt((icEdge.X - ic.X) * (icEdge.X - ic.X) + (icEdge.Y - ic.Y) * (icEdge.Y - ic.Y));
+                    if (icHalf < 6f) icHalf = 6f;
+                    if (icHalf > w * 0.25f) icHalf = w * 0.25f;
+                    iconRects.Add(new KeyValuePair<string, RectangleF>(iconKey,
+                        new RectangleF(ic.X - icHalf, ic.Y - icHalf, icHalf * 2f, icHalf * 2f)));
+                    // Плашка ставится за габаритом иконки с запасом 4 px.
+                    iconPads[iconKey] = icHalf + 4f;
+                }
+            }
             Action<string, string, Font, Color, Color, float, float, bool> drawBadge = (key, text, fnt, fgCol, bdCol, ax, ay, isMsl) =>
             {
                 if (ax < -50 || ax > w + 50 || ay < -50 || ay > h + 50) return;
@@ -1497,41 +1807,115 @@ public class OpenGLRadarControl : Control
                 float bw = sz.Width + 8f;
                 float bh = sz.Height + 3f;
 
-                float[] dxSlots = new float[] { 14f, -bw * 0.5f, -bw * 0.5f, -bw - 14f, 14f, 14f, -bw - 14f, -bw - 14f };
-                float[] dySlots = new float[] { -bh * 0.5f, -bh - 14f, 14f, -bh * 0.5f, bh + 6f, -bh - 8f, bh + 6f, -bh - 8f };
-                float targetDx = 14f, targetDy = -bh * 0.5f;
+                // Подпись ставится ЗА габаритом собственной иконки (если он известен), поэтому
+                // крупная 3D-модель под своей надписью не оказывается.
+                float pad = 10f;
+                float iconPad;
+                if (iconPads.TryGetValue(key, out iconPad)) pad = Math.Max(9f, iconPad);
+
+                float[] dxSlots = new float[] { pad, -bw * 0.5f, -bw * 0.5f, -bw - pad, pad, pad, -bw - pad, -bw - pad, pad * 0.6f, -bw - pad * 0.6f, pad * 0.6f, -bw - pad * 0.6f };
+                float[] dySlots = new float[] { -bh * 0.5f, -bh - pad, pad, -bh * 0.5f, bh + pad * 0.5f, -bh - pad * 0.5f, bh + pad * 0.5f, -bh - pad * 0.5f, -bh - pad, -bh - pad, bh + pad * 0.5f, bh + pad * 0.5f };
+                float targetDx = pad, targetDy = -bh * 0.5f;
+
+                // Сколько препятствий накрывает прямоугольник: чужая подпись — 1 очко,
+                // техника — 2 (накрыть борт хуже, чем соседнюю надпись).
+                // Доля перекрытия по площади (от меньшего прямоугольника). Пустяковое касание
+                // краем даёт 1–3 %, и именно из-за него плашка «дрожала»: сосед, разъезжаясь
+                // на пару пикселей, каждый кадр то отбирал слот, то отдавал.
+                Func<RectangleF, RectangleF, double> share = (a, b) =>
+                {
+                    float iw = Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left);
+                    float ih = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top);
+                    if (iw <= 0f || ih <= 0f) return 0.0;
+                    double minArea = Math.Min((double)a.Width * a.Height, (double)b.Width * b.Height);
+                    return minArea <= 0.0 ? 0.0 : (iw * ih) / minArea;
+                };
+
+                Func<RectangleF, int> countHits = (rc) =>
+                {
+                    int hits = 0;
+                    for (int k = 0; k < occupied.Count; k++)
+                        if (share(rc, occupied[k]) > 0.20) hits++;
+                    for (int k = 0; k < iconRects.Count; k++)
+                    {
+                        if (iconRects[k].Key == key) continue;
+                        RectangleF ex = iconRects[k].Value;
+                        ex.Inflate(1f, 1f);
+                        if (rc.IntersectsWith(ex)) hits += 2;
+                    }
+                    return hits;
+                };
+
+                // «Чисто ли»: заметное перекрытие с чужой подписью (>20 % площади) и любое
+                // накрытие техники. Свой слот удерживается, пока условия выполняются, —
+                // поэтому в плотной сцене подпись стоит на месте, а не перескакивает.
+                Func<RectangleF, bool> isClear = (rc) =>
+                {
+                    for (int k = 0; k < occupied.Count; k++)
+                        if (share(rc, occupied[k]) > 0.20) return false;
+                    for (int k = 0; k < iconRects.Count; k++)
+                    {
+                        if (iconRects[k].Key == key) continue;
+                        // Габарит иконки взят с запасом, поэтому касание его края
+                        // накрытием техники не считается.
+                        RectangleF ex = iconRects[k].Value;
+                        if (ex.Width > 4f && ex.Height > 4f) ex.Inflate(-1f, -1f);
+                        if (rc.IntersectsWith(ex)) return false;
+                    }
+                    return true;
+                };
 
                 PointF prev;
                 bool hasPrev = smoothOffsets.TryGetValue(key, out prev);
                 bool foundSlot = false;
+                int prevHits = int.MaxValue;
                 if (hasPrev)
                 {
                     RectangleF pr = new RectangleF(ax + prev.X, ay + prev.Y, bw, bh);
                     if (pr.Left >= 4 && pr.Right <= w - 4 && pr.Top >= 4 && pr.Bottom <= h - 24)
                     {
-                        bool hit = false;
-                        for (int k = 0; k < occupied.Count; k++)
-                            if (pr.IntersectsWith(occupied[k])) { hit = true; break; }
-                        if (!hit) { targetDx = prev.X; targetDy = prev.Y; foundSlot = true; }
+                        prevHits = countHits(pr);
+                        if (isClear(pr)) { targetDx = prev.X; targetDy = prev.Y; foundSlot = true; }
                     }
                 }
                 if (!foundSlot)
                 {
+                    // Если заняты все двенадцать слотов (плотная сцена), берём слот с
+                    // наименьшим числом перекрытий — в тесноте текст остаётся читаемым.
+                    int bestSlot = -1, bestHits = int.MaxValue;
                     for (int sIdx = 0; sIdx < dxSlots.Length; sIdx++)
                     {
                         RectangleF cand = new RectangleF(ax + dxSlots[sIdx], ay + dySlots[sIdx], bw, bh);
                         if (cand.Left < 4 || cand.Right > w - 4 || cand.Top < 4 || cand.Bottom > h - 24) continue;
-                        bool hit = false;
-                        for (int k = 0; k < occupied.Count; k++)
-                            if (cand.IntersectsWith(occupied[k])) { hit = true; break; }
-                        if (!hit) { targetDx = dxSlots[sIdx]; targetDy = dySlots[sIdx]; break; }
+                        int hits = countHits(cand);
+                        if (hits == 0) { bestSlot = sIdx; bestHits = 0; break; }
+                        if (hits < bestHits) { bestHits = hits; bestSlot = sIdx; }
+                    }
+                    if (bestSlot >= 0 && bestHits == 0)
+                    {
+                        targetDx = dxSlots[bestSlot];
+                        targetDy = dySlots[bestSlot];
+                    }
+                    else if (hasPrev && prevHits <= bestHits)
+                    {
+                        // Прошлый слот не хуже найденного — остаёмся в нём: иначе при двух
+                        // равных по тесноте позициях плашка прыгала бы между ними каждый кадр.
+                        targetDx = prev.X;
+                        targetDy = prev.Y;
+                    }
+                    else if (bestSlot >= 0)
+                    {
+                        targetDx = dxSlots[bestSlot];
+                        targetDy = dySlots[bestSlot];
+                    }
+                    else if (hasPrev)
+                    {
+                        targetDx = prev.X;
+                        targetDy = prev.Y;
                     }
                 }
-                if (hasPrev)
-                {
-                    targetDx = prev.X + (targetDx - prev.X) * 0.25f;
-                    targetDy = prev.Y + (targetDy - prev.Y) * 0.25f;
-                }
+                // Смещение ставится на слот ДИСКРЕТНО, без интерполяции: «доезд» подписи
+                // между двумя почти равными позициями выглядел как постоянное дрожание.
                 smoothOffsets[key] = new PointF(targetDx, targetDy);
 
                 RectangleF rect = new RectangleF(ax + targetDx, ay + targetDy, bw, bh);
@@ -1694,7 +2078,9 @@ public class OpenGLRadarControl : Control
                             drawJamBadge(gSp, jTag);
 
                         if (distKm < 95.0)
-                            drawBadge("g_" + ent.Id, ent.Name, wpnFont, Color.FromArgb(220, gCol), gCol, gSp.X, gSp.Y, false);
+                            // Показное имя с порядковым номером: одноимённых единиц
+                            // наземной техники в повторе много, и в 3D их не отличить.
+                            drawBadge("g_" + ent.Id, ent.GetDisplayName(), wpnFont, Color.FromArgb(220, gCol), gCol, gSp.X, gSp.Y, false);
                         continue;
                     }
 
@@ -1846,8 +2232,12 @@ public class OpenGLRadarControl : Control
                 if (activeTracked != null)
                 {
                     foreach (TacticalBeam bm in s.Beams)
+                    {
+                        // Только то, что реально рисуется: HUD и карта должны показывать одно и то же.
+                        if (bm.Derived) continue;
                         if (curT >= bm.StartTime && curT <= bm.EndTime && bm.Kind == "RWR_SPIKE" && bm.ToName != null && bm.ToName.Equals(activeTracked.Name, StringComparison.OrdinalIgnoreCase))
                             activeRwr++;
+                    }
                 }
                 bool hasAlert = activeRwr > 0 || !string.IsNullOrEmpty(latestThreatBanner);
                 float hudH = activeSample != null ? (hasAlert ? 104f : 86f) : (hasAlert ? 66f : 48f);
@@ -1885,6 +2275,48 @@ public class OpenGLRadarControl : Control
                 using (SolidBrush hintBr = new SolidBrush(Color.FromArgb(150, 210, 185)))
                     g.DrawString(string.Format("3D GPU OpenGL (Yaw {0:F0}° / Pitch {1:F0}° / Dist {2:F1} км) | {3}", yaw, pitch, distKm, s.MapTitle ?? ""),
                     wpnFont, hintBr, 10, h - 20);
+
+                // Метеоплашка 3D-вида: строки берутся из WeatherText — те же, что
+                // на 2D-карте, поэтому числа между видами не расходятся.
+                if (GetShowWeather == null || GetShowWeather())
+                {
+                    string[] wxLines = WeatherText.PlateLines(s);
+                    if (wxLines != null && wxLines.Length > 0)
+                    {
+                        bool known = s.WeatherKnown;
+                        SizeF headSz = g.MeasureString(wxLines[0], acFont);
+                        float maxW = headSz.Width;
+                        float textH = headSz.Height;
+                        SizeF[] bodySz = new SizeF[wxLines.Length - 1];
+                        for (int i = 1; i < wxLines.Length; i++)
+                        {
+                            bodySz[i - 1] = g.MeasureString(wxLines[i], wpnFont);
+                            if (bodySz[i - 1].Width > maxW) maxW = bodySz[i - 1].Width;
+                            textH += bodySz[i - 1].Height;
+                        }
+                        float pw = Math.Min(330f, maxW + 20f);
+                        float ph = Math.Max(42f, textH + 12f);
+                        float px = Math.Max(8f, w - pw - 12f);
+                        float py = Math.Max(8f, h - ph - 26f);
+                        RectangleF plate = new RectangleF(px, py, pw, ph);
+
+                        using (SolidBrush bg = new SolidBrush(Color.FromArgb(205, 8, 13, 18)))
+                            g.FillRectangle(bg, plate);
+                        using (Pen bd = new Pen(Color.FromArgb(known ? 95 : 70, known ? 90 : 60, known ? 210 : 80, known ? 240 : 75), 1f))
+                            g.DrawRectangle(bd, plate.X, plate.Y, plate.Width, plate.Height);
+                        using (SolidBrush bar = new SolidBrush(Color.FromArgb(known ? 210 : 140, known ? 90 : 100, known ? 210 : 110, known ? 240 : 105)))
+                            g.FillRectangle(bar, plate.X, plate.Y, 3f, plate.Height);
+                        using (SolidBrush headBr = new SolidBrush(Color.FromArgb(known ? 235 : 140, 120, 225, 245)))
+                            g.DrawString(wxLines[0], acFont, headBr, plate.X + 10f, plate.Y + 6f);
+                        float ty = plate.Y + 6f + headSz.Height;
+                        for (int i = 1; i < wxLines.Length; i++)
+                        {
+                            using (SolidBrush dimBr = new SolidBrush(Color.FromArgb(225, 150, 190, 175)))
+                                g.DrawString(wxLines[i], wpnFont, dimBr, plate.X + 10f, ty);
+                            ty += bodySz[i - 1].Height;
+                        }
+                    }
+                }
             }
         }
         // Загружаем HUD-слой в текстуру GPU и накладываем поверх 3D-сцены ДО SwapBuffers (абсолютно без мерцания!)

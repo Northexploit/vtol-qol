@@ -1,0 +1,76 @@
+<ui:ChromeWindow x:Class="VtolQol.Ui.LogDiagnosticsWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="VTOL QoL — Диагностика Player.log"
+                 Caption="ДИАГНОСТИКА PLAYER.LOG"
+                 Width="780" Height="600"
+                 MinWidth="680" MinHeight="480"
+                 ShowMaximize="True"
+                 ResizeMode="CanResize"
+                 WindowStartupLocation="CenterOwner">
+
+    <!-- ПОРТРЕТ LogDiagnosticsForm, но с карточками: сверху настройка записи
+         с пояснением, в центре лог в карточке с заголовком, снизу панель кнопок. -->
+
+    <Grid Margin="14,8,14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="58" />
+        </Grid.RowDefinitions>
+
+        <!-- === ЗАПИСЬ === -->
+        <ui:GlassCard Grid.Row="0" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="ЗАПИСЬ ДИАГНОСТИКИ">
+            <StackPanel>
+                <ui:ThemeCheck x:Name="chkEnabled"
+                               Content="Включить запись диагностики (для подбора паттернов)" />
+                <TextBlock Text="Пишутся строки Player.log, совпавшие с log_patterns.ini: сбития, пуски, предупреждения."
+                           TextWrapping="Wrap"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextMuteBrush}"
+                           Margin="0,8,0,0" />
+            </StackPanel>
+        </ui:GlassCard>
+
+        <!-- === ЛОГ === -->
+        <ui:GlassCard Grid.Row="1" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="СОДЕРЖИМОЕ ЛОГА">
+            <ui:UiTextArea x:Name="txtLog" />
+        </ui:GlassCard>
+
+        <!-- === КНОПКИ === -->
+        <ui:GlassCard Grid.Row="2" Padding="12,13">
+            <!-- Слева группа кнопок, справа «Сохранить». Колонки Auto/*/Auto
+                 гарантируют, что при сужении окна кнопки не перекроются
+                 (раньше «Сохранить» наезжала на «Очистить» на 20 px). -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left">
+                    <ui:GlowButton x:Name="btnRefresh" Content="Обновить" Kind="Ghost" Width="120" Height="32" />
+                    <ui:GlowButton x:Name="btnOpenPatterns" Content="Открыть log_patterns.ini" Kind="Quiet"
+                                   Width="200" Height="32" Margin="10,0,0,0" />
+                    <ui:GlowButton x:Name="btnClear" Content="Очистить" Kind="Danger"
+                                   Width="120" Height="32" Margin="10,0,0,0" />
+                </StackPanel>
+                <!-- Статус действий («Сохранено», «Лог очищен», текст ошибки):
+                     колонка "*" между группами уже была пустой, поэтому ничего
+                     не сдвинулось. TextTrimming — на длинный текст исключения. -->
+                <TextBlock x:Name="lblStatus" Grid.Column="1"
+                           VerticalAlignment="Center" Margin="12,0"
+                           TextTrimming="CharacterEllipsis"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}" />
+                <ui:GlowButton x:Name="btnSave" Grid.Column="2" Content="Сохранить" Kind="Glow"
+                               Width="140" Height="32" HorizontalAlignment="Right" />
+            </Grid>
+        </ui:GlassCard>
+    </Grid>
+</ui:ChromeWindow>

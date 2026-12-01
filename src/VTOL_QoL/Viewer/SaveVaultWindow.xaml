@@ -1,0 +1,84 @@
+<ui:ChromeWindow x:Class="VtolQol.Ui.SaveVaultWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="clr-namespace:VtolQol.Ui"
+                 Title="VTOL QoL — Резервные копии сохранений"
+                 Caption="РЕЗЕРВНЫЕ КОПИИ СОХРАНЕНИЙ"
+                 Width="660" Height="520"
+                 MinWidth="660" MinHeight="520"
+                 ShowMaximize="False"
+                 ResizeMode="NoResize"
+                 WindowStartupLocation="CenterOwner">
+
+    <!-- ПОРТРЕТ SaveVaultForm: слева карточка архива снапшотов, справа колонка
+         действий, снизу «Закрыть». Размер фиксированный, как и раньше. -->
+
+    <Grid Margin="14,8,14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="58" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="12" />
+            <ColumnDefinition Width="170" />
+        </Grid.ColumnDefinitions>
+
+        <!-- === АРХИВ === -->
+        <ui:GlassCard Grid.Row="0" Grid.Column="0" Margin="0,0,0,10"
+                      Padding="14,34,14,14"
+                      DrawTitle="True" SectionTitle="АРХИВ СНАПШОТОВ">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock x:Name="lblSaveStatus" Grid.Row="0" Margin="0,0,0,10"
+                           TextWrapping="Wrap"
+                           FontFamily="{x:Static ui:UiTheme.MonoFamily}"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextDimBrush}" />
+                <ListBox x:Name="lstBackups" Grid.Row="1">
+                    <!-- Строка списка — «имя — вес, число файлов»; размер досчитывается
+                         в фоне, поэтому подпись обновляется через привязку. -->
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </ui:GlassCard>
+
+        <!-- === ДЕЙСТВИЯ === -->
+        <ui:GlassCard Grid.Row="0" Grid.Column="2" Margin="0,0,0,10"
+                      Padding="12,34,12,12"
+                      DrawTitle="True" SectionTitle="ДЕЙСТВИЯ">
+            <StackPanel>
+                <ui:GlowButton x:Name="btnCreate" Content="+ Создать бэкап" Kind="Glow" Height="34" />
+                <ui:GlowButton x:Name="btnRestore" Content="Восстановить" Kind="Ghost" Height="34" Margin="0,8,0,0" />
+                <ui:GlowButton x:Name="btnOpenDir" Content="Папка бэкапов" Kind="Ghost" Height="34" Margin="0,8,0,0" />
+                <Rectangle Height="1" Fill="{x:Static ui:UiTheme.BorderBrush}" Opacity="0.5" Margin="0,12,0,12" />
+                <ui:GlowButton x:Name="btnDelete" Content="Удалить архив" Kind="Danger" Height="34" />
+            </StackPanel>
+        </ui:GlassCard>
+
+        <!-- === НИЗ === -->
+        <ui:GlassCard Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3" Padding="12,13">
+            <Grid>
+                <!-- Подпись честная: восстановление перезаписывает файлы снимка, но
+                     не удаляет то, чего в снимке нет (обещание «вернёт одним движением»
+                     было неправдой: в папке получалась смесь старого и нового). -->
+                <TextBlock Text="Снапшот копирует папку сохранений целиком; файлы, которых в снимке нет, восстановление не удаляет."
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           FontSize="{x:Static ui:UiTheme.SmallSize}"
+                           Foreground="{x:Static ui:UiTheme.TextMuteBrush}"
+                           Margin="12,0,180,0" />
+                <ui:GlowButton x:Name="btnClose" Content="Закрыть"
+                               Kind="Quiet" Width="150" Height="32"
+                               HorizontalAlignment="Right" Margin="0,0,12,0" />
+            </Grid>
+        </ui:GlassCard>
+    </Grid>
+</ui:ChromeWindow>

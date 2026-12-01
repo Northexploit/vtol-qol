@@ -1,15 +1,28 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
     <UseWindowsForms>true</UseWindowsForms>
     <UseWPF>true</UseWPF>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- XAML описываем явно: стандартные правила SDK включали Core\*.xaml ещё и
+         как Page, что давало дубли (NETSDK1022). -->
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <AssemblyName>VTOL_QoL</AssemblyName>
     <RootNamespace>VTOL_QoL</RootNamespace>
     <ApplicationIcon Condition="Exists('icon.ico')">icon.ico</ApplicationIcon>
+    <!-- Манифест не генерируем: старый csc-билд его не имел, а появление
+         dpiAware меняет масштабирование уже существующих окон WinForms. -->
+    <NoWin32Manifest>true</NoWin32Manifest>
+    <!-- Старый csc-билд не создавал VTOL_QoL.exe.config; лишний файл рядом с
+         exe в рабочей копии не нужен. -->
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>false</GenerateBindingRedirectsOutputType>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,12 +34,25 @@
     <Compile Include="Debrief\*.cs" />
   </ItemGroup>
 
+  <!-- XAML: App.xaml — точка входа WPF (генерирует Main), остальное — Page.
+       Стандартные правила SDK для этих элементов отключены выше. -->
+  <ItemGroup>
+    <ApplicationDefinition Include="App\App.xaml" />
+    <Page Include="App\*.xaml" Exclude="App\App.xaml" />
+    <Page Include="Core\*.xaml" />
+    <Page Include="Audio\*.xaml" />
+    <Page Include="Viewer\*.xaml" />
+    <Page Include="Debrief\*.xaml" />
+    <Page Include="Workshop\*.xaml" />
+  </ItemGroup>
+
   <ItemGroup>
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Management" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Speech" />
   </ItemGroup>
 
   <ItemGroup>
@@ -53,7 +79,5 @@
 
   <ItemGroup>
     <None Update="icon.ico" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Assets\Sounds\*.mp3" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Assets\Meshes\*.fbx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -1,38 +1,38 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
-using System.IO.Pipes;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
-using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
-using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
-
-public class MainForm : Form
+// =========================================================================
+// === ГЛАВНОЕ ОКНО (WPF) ==================================================
+// =========================================================================
+// Порт MainForm. Экран тот же: 568 px ширины, без системной рамки, HUD-фон,
+// зона перетаскивания, кнопки запуска и инструментов, панель индикаторов.
+// Логика (Steam/VDF, загрузки yt-dlp, трекер, статус) перенесена без изменений.
+//
+// ПОЧЕМУ АБСОЛЮТНЫЕ КООРДИНАТЫ: экран нарисован по пикселям и проверен замерами
+// (§13.6). Canvas сохраняет раскладку один в один, а не переизобретает её
+// вёрсткой, где легко получить перекрытия.
+public class MainWindow : VtolQol.Ui.ChromeWindow
 {
-    [DllImport("user32.dll")]
-    private static extern int SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
-
-    [DllImport("user32.dll")]
-    private static extern bool ReleaseCapture();
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
-
-    private TextBox txtPath;
-    private Button btnStopDownload;
-    private Button btnManageMusic;
-    private Panel pnlDropZone;
-    private Label lblDropText;
+    private VtolQol.Ui.UiTextBox txtPath;
+    private VtolQol.Ui.GlowButton btnStopDownload;
+    private VtolQol.Ui.GlowButton btnManageMusic;
+    private Border pnlDropZone;
+    private TextBlock lblDropText;
     private bool optShuffle;
     private bool optLoudNorm;
     private bool optDiscord;
@@ -40,85 +40,74 @@ public class MainForm : Form
     private bool optAudioSwitch;
     private bool optDiagnostics;
     private bool optKillSound;
-    // Диагностические режимы (--perf-test / --dump-vtr) не должны трогать Steam и его конфиги.
-    private static bool diagnosticMode = false;
-    private Button btnInstall;
-    private Label lblStatus;
-    private ProgressBar progressBar;
-    private Button btnLiveryManager;
-    private Button btnDebrief;
-    private Button btnServers;
+    private VtolQol.Ui.GlowButton btnInstall;
+    private TextBlock lblStatus;
+    private VtolQol.Ui.SeekBar progressBar;
+    private VtolQol.Ui.GlowButton btnLiveryManager;
+    private VtolQol.Ui.GlowButton btnDebrief;
+    private VtolQol.Ui.GlowButton btnServers;
+    // «⚙ ОПЦИИ» и «📊 СТАТИСТИКА» раньше были локальными переменными конструктора,
+    // поэтому SetControlsEnabled физически не мог их выключить: во время загрузки они
+    // оставались активными и открывали окна поверх работающего потока.
+    private VtolQol.Ui.GlowButton btnSettings;
+    private VtolQol.Ui.GlowButton btnStats;
     private volatile Process currentWorkerProcess = null;
     private volatile bool isCancelRequested = false;
     private volatile bool isDownloadBusy = false;
+    // Перезапуск Steam идёт в фоне (см. BtnInstall_Click). Пока он не закончился, окно
+    // остаётся живым, поэтому второе нажатие «СТАРТ VTOL VR» надо гасить: иначе оно
+    // снова убило бы steamwebhelper в середине запуска клиента.
+    private volatile bool steamRestartBusy = false;
     private GameTracker tracker = new GameTracker();
-    private Label lblIndDiscord;
-    private Label lblIndMusic;
-    private Label lblIndAudio;
-    private Label lblIndPilot;
-    private Label lblIndSteam;
-    private Label lblIndNet;
+    private TextBlock lblIndDiscord;
+    private TextBlock lblIndMusic;
+    private TextBlock lblIndAudio;
+    private TextBlock lblIndPilot;
+    private TextBlock lblIndSteam;
+    private TextBlock lblIndNet;
     private volatile int netState = 0; // 0 = проверка, 1 = всё ок, 2 = частично, 3 = нет сети
     private volatile bool netYtOk = false;
     private volatile bool netDcOk = false;
     private volatile bool netStmOk = false;
     private volatile string netVpnName = "";
-    private ToolTip indTipRef = null;
-    private System.Windows.Forms.Timer uiStatusTimer;
-    private Font indFontNormal = new Font("Consolas", 8.5f, FontStyle.Bold);
-    private Font indFontUnderline = new Font("Consolas", 8.5f, FontStyle.Bold | FontStyle.Underline);
+    private DispatcherTimer uiStatusTimer;
     private volatile bool bgDiscordRunning = false;
     private volatile bool bgSteamRunning = false;
     private volatile int bgTrackCount = -1;
     private volatile bool bgProbeBusy = false;
-    private SettingsDialogForm openSettingsForm = null;
-    private ServerBrowserForm openServersForm = null;
-    private MusicManagerForm openMusicForm = null;
-    private LiveryManagerForm openLiveryForm = null;
-    private DebriefRadarForm openDebriefForm = null;
-    private AudioSettingsForm openAudioForm = null;
-    private LogDiagnosticsForm openDiagForm = null;
+    private VtolQol.Ui.SettingsWindow openSettingsWindow = null;
+    private VtolQol.Ui.ServerBrowserWindow openServersWindow = null;
+    private VtolQol.Ui.MusicManagerWindow openMusicWindow = null;
+    private LiveryManagerWindow openLiveryWindow = null;
+    private VtolQol.Ui.DebriefWindow openDebriefWindow = null;
+    private VtolQol.Ui.AudioSettingsWindow openAudioWindow = null;
+    private VtolQol.Ui.LogDiagnosticsWindow openDiagWindow = null;
+    private VtolQol.Ui.StatsCenterWindow openStatsWindow = null;
 
-    private bool BringExistingToFront(Form f)
+    // Путь к собственному exe: раньше это был ExePath() из
+    // WinForms, теперь берём из процесса (WPF-аналога нет).
+    private static string ExePath()
     {
-        if (f != null && !f.IsDisposed)
-        {
-            if (f.WindowState == FormWindowState.Minimized)
-                f.WindowState = FormWindowState.Normal;
-            f.Activate();
-            f.BringToFront();
-            return true;
-        }
-        return false;
+        try { return Process.GetCurrentProcess().MainModule.FileName; }
+        catch { return Assembly.GetExecutingAssembly().Location; }
     }
 
-    public MainForm()
+    public MainWindow()
     {
-        this.Text = "VTOL QoL";
-        this.Size = new Size(568, 386);
-        this.StartPosition = FormStartPosition.CenterScreen;
-        this.FormBorderStyle = FormBorderStyle.None;
-        this.MaximizeBox = false;
-        this.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(this.Handle, 0xA1, 0x2, 0); } };
-        this.KeyPreview = true;
-        try
-        {
-            string localIco = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "icon.ico");
-            if (File.Exists(localIco))
-                this.Icon = new Icon(localIco);
-            else
-            {
-                Stream icoStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.ico");
-                if (icoStream != null)
-                    this.Icon = new Icon(icoStream);
-                else
-                    this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            }
-        }
-        catch { }
-        this.BackColor = Color.FromArgb(18, 22, 20);
-        this.ForeColor = Color.FromArgb(0, 255, 102);
-        this.Font = new Font("Consolas", 9.5f, FontStyle.Regular);
+        // Title остаётся настоящим: по нему второй экземпляр программы ищет окно
+        // (FindWindow в AppBootstrap). Подпись в шапке — отдельное свойство Caption.
+        Title = "VTOL QoL";
+        Caption = "/// VTOL QoL ///";
+        Width = 568;
+        Height = 456;                  // 420 содержимого + 34 шапки + 2 рамки (шаблон ChromeWindow)
+        MinWidth = 568;
+        MaxWidth = 568;
+        MinHeight = 456;
+        MaxHeight = 456;
+        ResizeMode = ResizeMode.NoResize;
+        ShowMaximize = false;
+        Backdrop = VtolQol.Ui.BackdropMode.Hud;   // градиент, сетка, HUD-рамка и уголки
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
         optShuffle = SettingsManager.GetBool("Shuffle", true);
         optLoudNorm = SettingsManager.GetBool("LoudNorm", true);
@@ -128,392 +117,324 @@ public class MainForm : Form
         optDiagnostics = SettingsManager.GetBool("DiagnosticsEnabled", false);
         optKillSound = SettingsManager.GetBool("KillSoundEnabled", true);
 
-        this.DoubleBuffered = true;
-        this.Paint += (s, e) => {
-            Graphics g = e.Graphics;
-            Rectangle rc = this.ClientRectangle;
+        Canvas root = new Canvas();
 
-            using (System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath())
-            {
-                path.AddRectangle(rc);
-                using (System.Drawing.Drawing2D.PathGradientBrush pgb = new System.Drawing.Drawing2D.PathGradientBrush(path))
-                {
-                    pgb.CenterColor = Color.FromArgb(24, 32, 28);
-                    pgb.SurroundColors = new Color[] { Color.FromArgb(14, 18, 16) };
-                    g.FillRectangle(pgb, rc);
-                }
-            }
-
-            using (Pen gridPen = new Pen(Color.FromArgb(24, 34, 29), 1))
-            {
-                for (int x = 24; x < rc.Width; x += 28)
-                    g.DrawLine(gridPen, x, 0, x, rc.Height);
-                for (int y = 24; y < rc.Height; y += 28)
-                    g.DrawLine(gridPen, 0, y, rc.Width, y);
-            }
-
-            using (Pen hudPen = new Pen(Color.FromArgb(45, 85, 65), 1))
-            {
-                g.DrawRectangle(hudPen, 10, 8, rc.Width - 21, rc.Height - 17);
-            }
-            using (Pen cornerPen = new Pen(Color.FromArgb(0, 190, 85), 2))
-            {
-                int l = 10, t = 8, r = rc.Width - 11, b = rc.Height - 9, len = 14;
-                g.DrawLine(cornerPen, l, t, l + len, t); g.DrawLine(cornerPen, l, t, l, t + len);
-                g.DrawLine(cornerPen, r, t, r - len, t); g.DrawLine(cornerPen, r, t, r, t + len);
-                g.DrawLine(cornerPen, l, b, l + len, b); g.DrawLine(cornerPen, l, b, l, b - len);
-                g.DrawLine(cornerPen, r, b, r - len, b); g.DrawLine(cornerPen, r, b, r, b - len);
-            }
-        };
-
-        Label lblTitle = new Label();
-        lblTitle.Text = "/// VTOL QoL ///";
-        lblTitle.Font = new Font("Consolas", 12f, FontStyle.Bold);
-        lblTitle.BackColor = Color.Transparent;
-        lblTitle.Location = new Point(22, 14);
-        lblTitle.AutoSize = true;
-        lblTitle.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(this.Handle, 0xA1, 0x2, 0); } };
-        this.Controls.Add(lblTitle);
-
-        Button btnWinMin = new Button();
-        btnWinMin.Text = "—";
-        btnWinMin.Font = new Font("Consolas", 9.5f, FontStyle.Bold);
-        btnWinMin.Location = new Point(482, 12);
-        btnWinMin.Size = new Size(30, 24);
-        btnWinMin.FlatStyle = FlatStyle.Flat;
-        btnWinMin.FlatAppearance.BorderColor = Color.FromArgb(45, 85, 65);
-        btnWinMin.BackColor = Color.FromArgb(24, 32, 28);
-        btnWinMin.ForeColor = Color.FromArgb(0, 255, 102);
-        btnWinMin.Cursor = Cursors.Hand;
-        btnWinMin.Click += (s, e) => { this.WindowState = FormWindowState.Minimized; };
-        this.Controls.Add(btnWinMin);
-
-        Button btnWinClose = new Button();
-        btnWinClose.Text = "✕";
-        btnWinClose.Font = new Font("Consolas", 9.5f, FontStyle.Bold);
-        btnWinClose.Location = new Point(515, 12);
-        btnWinClose.Size = new Size(30, 24);
-        btnWinClose.FlatStyle = FlatStyle.Flat;
-        btnWinClose.FlatAppearance.BorderColor = Color.FromArgb(45, 85, 65);
-        btnWinClose.BackColor = Color.FromArgb(24, 32, 28);
-        btnWinClose.ForeColor = Color.FromArgb(0, 255, 102);
-        btnWinClose.Cursor = Cursors.Hand;
-        btnWinClose.MouseEnter += (s, e) => { btnWinClose.BackColor = Color.FromArgb(165, 35, 35); btnWinClose.ForeColor = Color.White; };
-        btnWinClose.MouseLeave += (s, e) => { btnWinClose.BackColor = Color.FromArgb(24, 32, 28); btnWinClose.ForeColor = Color.FromArgb(0, 255, 102); };
-        btnWinClose.Click += (s, e) => { this.Close(); };
-        this.Controls.Add(btnWinClose);
-
-        txtPath = new TextBox();
-        txtPath.Visible = false;
-        txtPath.Text = SettingsManager.Get("RadioMusicDir", FindVtolMusicDir());
-        this.Controls.Add(txtPath);
-
-
-        pnlDropZone = new Panel();
-        pnlDropZone.Location = new Point(24, 44);
-        pnlDropZone.Size = new Size(520, 86);
-        pnlDropZone.BackColor = Color.FromArgb(26, 34, 30);
-        pnlDropZone.BorderStyle = BorderStyle.FixedSingle;
-        pnlDropZone.AllowDrop = true;
-        pnlDropZone.Cursor = Cursors.Hand;
-        pnlDropZone.DragEnter += new DragEventHandler(PnlDropZone_DragEnter);
-        pnlDropZone.DragLeave += new EventHandler(PnlDropZone_DragLeave);
-        pnlDropZone.DragDrop += new DragEventHandler(PnlDropZone_DragDrop);
-        pnlDropZone.Click += (s, e) => TryPasteLinkFromClipboard(true);
-        this.Controls.Add(pnlDropZone);
-
-        lblDropText = new Label();
-        lblDropText.Text = "[ ПЕРЕТАЩИТЕ ТРЕКИ, ПАПКИ ИЛИ ССЫЛКУ СЮДА ]\nНажмите Ctrl+V или кликните для вставки ссылки\n(MP3, FLAC, WAV, MP4, YouTube, SoundCloud, Радио)";
-        lblDropText.TextAlign = ContentAlignment.MiddleCenter;
-        lblDropText.Dock = DockStyle.Fill;
-        lblDropText.ForeColor = Color.FromArgb(160, 230, 185);
-        lblDropText.AllowDrop = true;
-        lblDropText.Cursor = Cursors.Hand;
-        lblDropText.DragEnter += new DragEventHandler(PnlDropZone_DragEnter);
-        lblDropText.DragDrop += new DragEventHandler(PnlDropZone_DragDrop);
-        lblDropText.Click += (s, e) => TryPasteLinkFromClipboard(true);
-        pnlDropZone.Controls.Add(lblDropText);
-
-        this.KeyDown += (s, e) => {
-            if (e.Control && e.KeyCode == Keys.V)
-            {
-                e.SuppressKeyPress = true;
-                TryPasteLinkFromClipboard(true);
-            }
-        };
-
-        progressBar = new ProgressBar();
-        progressBar.Location = new Point(24, 138);
-        progressBar.Size = new Size(430, 16);
-        progressBar.Visible = false;
-        this.Controls.Add(progressBar);
-
-        btnStopDownload = new Button();
-        btnStopDownload.Text = "⏹ СТОП";
-        btnStopDownload.Location = new Point(460, 135);
-        btnStopDownload.Size = new Size(84, 22);
-        btnStopDownload.FlatStyle = FlatStyle.Flat;
-        btnStopDownload.BackColor = Color.FromArgb(140, 35, 35);
-        btnStopDownload.ForeColor = Color.White;
-        btnStopDownload.Visible = false;
-        btnStopDownload.Click += new EventHandler(BtnStopDownload_Click);
-        this.Controls.Add(btnStopDownload);
-
-        lblStatus = new Label();
-        lblStatus.Text = "Готов к работе.";
-        lblStatus.Location = new Point(22, 160);
-        lblStatus.Size = new Size(520, 20);
-        lblStatus.BackColor = Color.Transparent;
-        lblStatus.ForeColor = Color.Silver;
-        this.Controls.Add(lblStatus);
-
-        btnInstall = new Button();
-        btnInstall.Text = "▶ СТАРТ VTOL VR";
-        btnInstall.Font = new Font("Consolas", 10f, FontStyle.Bold);
-        btnInstall.Location = new Point(24, 188);
-        btnInstall.Size = new Size(255, 42);
-        btnInstall.FlatStyle = FlatStyle.Flat;
-        btnInstall.BackColor = Color.FromArgb(0, 140, 60);
-        btnInstall.ForeColor = Color.White;
-        btnInstall.Click += new EventHandler(BtnInstall_Click);
-        this.Controls.Add(btnInstall);
-
-        btnLiveryManager = new Button();
-        btnLiveryManager.Text = "✈ МЕНЕДЖЕР ЛИВРЕЙ";
-        btnLiveryManager.Font = new Font("Consolas", 9.5f, FontStyle.Bold);
-        btnLiveryManager.Location = new Point(290, 188);
-        btnLiveryManager.Size = new Size(254, 42);
-        btnLiveryManager.FlatStyle = FlatStyle.Flat;
-        btnLiveryManager.BackColor = Color.FromArgb(70, 50, 110);
-        btnLiveryManager.ForeColor = Color.White;
-        btnLiveryManager.Click += new EventHandler(BtnLiveryManager_Click);
-        this.Controls.Add(btnLiveryManager);
-
-        btnManageMusic = new Button();
-        btnManageMusic.Text = "♫ ТРЕКИ";
-        btnManageMusic.Location = new Point(24, 238);
-        btnManageMusic.Size = new Size(124, 38);
-        btnManageMusic.FlatStyle = FlatStyle.Flat;
-        btnManageMusic.BackColor = Color.FromArgb(0, 95, 125);
-        btnManageMusic.ForeColor = Color.White;
-        btnManageMusic.Click += new EventHandler(BtnManageMusic_Click);
-        this.Controls.Add(btnManageMusic);
-
-        btnServers = new Button();
-        btnServers.Text = "🌐 СЕРВЕРЫ";
-        btnServers.Location = new Point(156, 238);
-        btnServers.Size = new Size(124, 38);
-        btnServers.FlatStyle = FlatStyle.Flat;
-        btnServers.BackColor = Color.FromArgb(30, 85, 115);
-        btnServers.ForeColor = Color.White;
-        btnServers.Click += new EventHandler(BtnServers_Click);
-        this.Controls.Add(btnServers);
-
-        btnDebrief = new Button();
-        btnDebrief.Text = "🎯 РАЗБОР БОЯ";
-        btnDebrief.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
-        btnDebrief.Location = new Point(288, 238);
-        btnDebrief.Size = new Size(124, 38);
-        btnDebrief.FlatStyle = FlatStyle.Flat;
-        btnDebrief.BackColor = Color.FromArgb(70, 50, 115);
-        btnDebrief.ForeColor = Color.Cyan;
-        btnDebrief.Click += new EventHandler(BtnDebrief_Click);
-        this.Controls.Add(btnDebrief);
-
-        Button btnSettings = new Button();
-        btnSettings.Text = "⚙ ОПЦИИ";
-        btnSettings.Location = new Point(420, 238);
-        btnSettings.Size = new Size(124, 38);
-        btnSettings.FlatStyle = FlatStyle.Flat;
-        btnSettings.BackColor = Color.FromArgb(52, 62, 58);
-        btnSettings.ForeColor = Color.FromArgb(0, 255, 102);
-        btnSettings.Click += (s, e) => OpenSettingsDialog();
-        this.Controls.Add(btnSettings);
-
-        Panel pnlIndicators = new Panel();
-        pnlIndicators.Location = new Point(24, 286);
-        pnlIndicators.Size = new Size(520, 62);
-        pnlIndicators.BackColor = Color.FromArgb(22, 28, 25);
-        pnlIndicators.BorderStyle = BorderStyle.FixedSingle;
-        this.Controls.Add(pnlIndicators);
-
-        ToolTip indTip = new ToolTip();
-        indTipRef = indTip;
-        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (s, e) => { netState = 0; TriggerNetworkCheck(true); };
-        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += (s, e) => { netState = 0; TriggerNetworkCheck(true); };
-
-        lblIndDiscord = new Label() { Left = 8, Top = 5, Width = 245, Height = 16, Font = new Font("Consolas", 8.5f, FontStyle.Bold), ForeColor = Color.Silver, Text = "● Discord: проверка..." };
-        lblIndDiscord.Click += (s, e) => {
-            if (tracker.IsDiscordAccessDenied)
-            {
-                if (MessageBox.Show("Discord запущен от имени администратора.\nПерезапустить VTOL QoL с правами администратора для подключения?",
-                    "Требуются права администратора", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                {
-                    try
-                    {
-                        ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
-                        psi.Verb = "runas";
-                        psi.UseShellExecute = true;
-                        Process.Start(psi);
-                        Application.Exit();
-                    }
-                    catch { }
-                }
-            }
-            else if (Process.GetProcessesByName("Discord").Length == 0)
-            {
-                try
-                {
-                    string dcUpd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Discord\Update.exe");
-                    if (File.Exists(dcUpd))
-                    {
-                        lblIndDiscord.Text = "● Discord: запуск...";
-                        lblIndDiscord.ForeColor = Color.Gold;
-                        Process.Start(dcUpd, "--processStart Discord.exe");
-                    }
-                }
-                catch { }
-            }
-        };
-
-        lblIndMusic = new Label() { Left = 260, Top = 5, Width = 250, Height = 16, Font = indFontNormal, ForeColor = Color.Silver, Text = "● Треки: проверка... ⚙", Cursor = Cursors.Hand };
-        lblIndMusic.Click += new EventHandler(BtnBrowse_Click);
-        lblIndMusic.MouseEnter += (s, e) => { lblIndMusic.Font = indFontUnderline; };
-        lblIndMusic.MouseLeave += (s, e) => { lblIndMusic.Font = indFontNormal; };
-        indTip.SetToolTip(lblIndMusic, "Нажмите, чтобы изменить путь к папке RadioMusic");
-
-        lblIndAudio = new Label() { Left = 8, Top = 23, Width = 245, Height = 16, Font = indFontNormal, ForeColor = Color.Silver, Text = "● VR Аудио: проверка... ⚙", Cursor = Cursors.Hand };
-        lblIndAudio.Click += new EventHandler(BtnAudioSettings_Click);
-        lblIndAudio.MouseEnter += (s, e) => { lblIndAudio.Font = indFontUnderline; };
-        lblIndAudio.MouseLeave += (s, e) => { lblIndAudio.Font = indFontNormal; };
-        indTip.SetToolTip(lblIndAudio, "Нажмите, чтобы выбрать наушники и микрофон VR-шлема");
-
-        lblIndPilot = new Label() { Left = 260, Top = 23, Width = 250, Height = 16, Font = indFontNormal, ForeColor = Color.Cyan, Text = "● Пилот: —" };
-
-        lblIndSteam = new Label() { Left = 8, Top = 41, Width = 245, Height = 16, Font = indFontNormal, ForeColor = Color.Silver, Text = "● Steam: проверка... ⚙", Cursor = Cursors.Hand };
-
-        lblIndSteam.Click += (s, e) => {
-            RefreshStatusIndicators();
-            if (IsSteamRunning()) return;   // Steam уже работает — просто обновили индикатор
-
-            // Запускать Steam из админского процесса нельзя: Steam унаследует повышенные права
-            // и потеряет доступ к своему разделу реестра.
-            if (IsRunningAsAdmin())
-            {
-                MessageBox.Show(this,
-                    "VTOL QoL запущен от имени администратора.\n\nЗапустите Steam вручную обычным ярлыком (меню «Пуск»). Если запустить его из программы с правами администратора, Steam теряет доступ к своим настройкам и реестру.",
-                    "Запустите Steam вручную", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            // Обычный режим: запускаем Steam так же, как это делает ярлык — через оболочку Windows.
-            // Но только если наш процесс вообще имеет право писать в раздел Steam:
-            // иначе клиент унаследует ограничение и покажет фатальную ошибку реестра.
-            if (!CanWriteSteamRegistry() && !PrepareSafeSteamLaunch()) return;
-
+        // Главное окно рисует фон и панели само (HUD, градиент, сетка), поэтому
+        // на смену палитры оно должно перерисовать себя целиком. Без этой
+        // подписки новая палитра применялась только при случайном наведении
+        // на интерактивный элемент.
+        VtolQol.Ui.UiTheme.PaletteChanged += delegate
+        {
             try
             {
-                lblIndSteam.Text = "● Steam: запуск клиента...";
-                lblIndSteam.ForeColor = Color.Gold;
-                Process.Start(new ProcessStartInfo("steam://open/main") { UseShellExecute = true });
+                InvalidateVisual();
+                root.InvalidateVisual();
+                VtolQol.Ui.UiTheme.RepaintOpenWindows();
             }
-            catch
+            catch { }
+        };
+        // 420, а не 428: шаблон окна отдаёт под содержимое Height − 2 px рамки −
+        // UiTheme.ChromeHeight (34) = 420. С прежними 428 последние 8 px канвы были
+        // недостижимы, и любой новый элемент ниже y=420 молча обрезался бы рамкой.
+        root.Width = 568;
+        root.Height = 420;
+        root.Focusable = true;
+
+        // Скрытое поле пути к RadioMusic: в старом окне оно тоже было невидимым,
+        // но в него попадал путь из настроек и из диалога выбора папки.
+        txtPath = new VtolQol.Ui.UiTextBox();
+        txtPath.Visibility = Visibility.Collapsed;
+        txtPath.Text = SettingsManager.Get("RadioMusicDir", FindVtolMusicDir());
+        root.Children.Add(txtPath);
+
+        // ---- зона перетаскивания ----
+        pnlDropZone = new Border();
+        pnlDropZone.Background = VtolQol.Ui.UiTheme.GlassLoBrush;
+        pnlDropZone.BorderBrush = VtolQol.Ui.UiTheme.BorderBrush;
+        pnlDropZone.BorderThickness = new Thickness(1);
+        pnlDropZone.CornerRadius = new CornerRadius(6);
+        pnlDropZone.Width = 520;
+        pnlDropZone.Height = 86;
+        Canvas.SetLeft(pnlDropZone, 24);
+        Canvas.SetTop(pnlDropZone, 14);
+        pnlDropZone.Cursor = Cursors.Hand;
+        pnlDropZone.AllowDrop = true;
+        pnlDropZone.DragEnter += PnlDropZone_DragEnter;
+        pnlDropZone.DragLeave += PnlDropZone_DragLeave;
+        pnlDropZone.Drop += PnlDropZone_DragDrop;
+        // Клик по зоне во время загрузки раньше всё равно пытался вставить ссылку
+        // (AllowDrop = false выключает только бросание файлов), то есть элемент вёл
+        // себя как живой, отвечая статусом «Уже идёт загрузка/обработка».
+        pnlDropZone.MouseLeftButtonUp += delegate { if (!isDownloadBusy) TryPasteLinkFromClipboard(true); };
+        root.Children.Add(pnlDropZone);
+
+        lblDropText = new TextBlock();
+        lblDropText.Text = "[ ПЕРЕТАЩИТЕ ТРЕКИ, ПАПКИ ИЛИ ССЫЛКУ СЮДА ]\nНажмите Ctrl+V или кликните для вставки ссылки\n(MP3, FLAC, WAV, MP4, YouTube, SoundCloud, Радио)";
+        lblDropText.TextAlignment = TextAlignment.Center;
+        lblDropText.FontFamily = VtolQol.Ui.UiTheme.UiFamily;
+        lblDropText.FontSize = VtolQol.Ui.UiTheme.UiSize;
+        lblDropText.Foreground = VtolQol.Ui.UiTheme.TextBrush;
+        lblDropText.VerticalAlignment = VerticalAlignment.Center;
+        lblDropText.HorizontalAlignment = HorizontalAlignment.Center;
+        lblDropText.IsHitTestVisible = false;
+        pnlDropZone.Child = lblDropText;
+
+        PreviewKeyDown += delegate(object s, KeyEventArgs e)
+        {
+            if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
             {
-                lblIndSteam.Text = "● Steam: запустите вручную ⚙";
-                lblIndSteam.ForeColor = Color.Gold;
+                TryPasteLinkFromClipboard(true);
+                e.Handled = true;
             }
         };
-        lblIndSteam.MouseEnter += (s, e) => { lblIndSteam.Font = indFontUnderline; };
-        lblIndSteam.MouseLeave += (s, e) => { lblIndSteam.Font = indFontNormal; };
-        indTip.SetToolTip(lblIndSteam, "Нажмите, чтобы проверить интеграцию со Steam");
 
-        lblIndNet = new Label() { Left = 260, Top = 41, Width = 250, Height = 16, Font = indFontNormal, ForeColor = Color.Silver, Text = "● Сеть: проверка... ↻", Cursor = Cursors.Hand };
-        lblIndNet.Click += (s, e) => {
+        // ---- прогресс и «СТОП» (появляются только при загрузке) ----
+        progressBar = new VtolQol.Ui.SeekBar();
+        progressBar.Width = 430;
+        progressBar.Height = 16;
+        progressBar.ShowThumb = false;
+        progressBar.IsHitTestVisible = false;
+        progressBar.Max = 100;
+        progressBar.Value = 0;
+        progressBar.Visibility = Visibility.Collapsed;
+        Canvas.SetLeft(progressBar, 24);
+        Canvas.SetTop(progressBar, 108);
+        root.Children.Add(progressBar);
+
+        btnStopDownload = MakeButton("⏹ СТОП", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.Danger, 460, 105, 84, 22, root);
+        btnStopDownload.Visibility = Visibility.Collapsed;
+        btnStopDownload.Click += BtnStopDownload_Click;
+
+        lblStatus = new TextBlock();
+        lblStatus.Text = "Готов к работе.";
+        lblStatus.FontFamily = VtolQol.Ui.UiTheme.UiFamily;
+        lblStatus.FontSize = VtolQol.Ui.UiTheme.UiSize;
+        // Второстепенный текст берём из темы: прежний литерал «серебро» (192,192,192)
+        // не следовал за палитрой и спорил с цветами остальных подписей.
+        lblStatus.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
+        lblStatus.Width = 520;
+        // Длинный статус (полный путь, текст ошибки) раньше обрезался краем окна без
+        // многоточия и подсказки — теперь обрезается явно, а полный текст в ToolTip.
+        lblStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+        Canvas.SetLeft(lblStatus, 22);
+        Canvas.SetTop(lblStatus, 130);
+        root.Children.Add(lblStatus);
+
+        // ---- главные кнопки ----
+        btnInstall = MakeButton("▶ СТАРТ VTOL VR", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Accent, 24, 158, 255, 42, root);
+        // Кегль НЕ перебиваем: GlowButton рисует подпись сам, всегда шрифтом
+        // UiTheme.UiBoldFace/UiSize (Core\UiControls.cs:360), а FontSize не читает
+        // вовсе. Прежние 13.33 и 11.33 были мёртвыми присваиваниями и сбивали
+        // представление о том, что ряд кнопок набран одним кеглем.
+        btnInstall.FontWeight = FontWeights.SemiBold;
+        btnInstall.Click += BtnInstall_Click;
+
+        btnLiveryManager = MakeButton("✈ МЕНЕДЖЕР ЛИВРЕЙ", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Purple, 290, 158, 254, 42, root);
+        btnLiveryManager.Click += BtnLiveryManager_Click;
+
+        btnManageMusic = MakeButton("♫ ТРЕКИ", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Cyan, 24, 208, 124, 38, root);
+        btnManageMusic.Click += BtnManageMusic_Click;
+
+        // Акцент из темы, а не литералом: сырой (96,150,255) не перекрашивался
+        // при смене палитры, хотя все соседние кнопки следуют за темой.
+        btnServers = MakeButton("🌐 СЕРВЕРЫ", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Cyan, 156, 208, 124, 38, root);
+        btnServers.Click += BtnServers_Click;
+
+        btnDebrief = MakeButton("🎯 РАЗБОР БОЯ", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Warn, 288, 208, 124, 38, root);
+        btnDebrief.Click += BtnDebrief_Click;
+
+        btnSettings = MakeButton("⚙ ОПЦИИ", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.TextDim, 420, 208, 124, 38, root);
+        btnSettings.Click += delegate { OpenSettingsDialog(); };
+
+        btnStats = MakeButton("📊 СТАТИСТИКА", VtolQol.Ui.BtnKind.Glow, VtolQol.Ui.UiTheme.Accent, 24, 254, 520, 34, root);
+        btnStats.Click += BtnStats_Click;
+
+        // ---- панель индикаторов ----
+        Border pnlIndicators = new Border();
+        pnlIndicators.Background = VtolQol.Ui.UiTheme.GlassLoBrush;
+        pnlIndicators.BorderBrush = VtolQol.Ui.UiTheme.BorderBrush;
+        pnlIndicators.BorderThickness = new Thickness(1);
+        pnlIndicators.CornerRadius = new CornerRadius(6);
+        pnlIndicators.Width = 520;
+        pnlIndicators.Height = 62;
+        Canvas.SetLeft(pnlIndicators, 24);
+        Canvas.SetTop(pnlIndicators, 296);
+        root.Children.Add(pnlIndicators);
+
+        Canvas ind = new Canvas();
+        pnlIndicators.Child = ind;
+
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += delegate { netState = 0; TriggerNetworkCheck(true); };
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += delegate { netState = 0; TriggerNetworkCheck(true); };
+
+        lblIndDiscord = MakeIndicator("● Discord: проверка...", 8, 5, 245, ind);
+        lblIndDiscord.FontWeight = FontWeights.SemiBold;
+        lblIndDiscord.MouseLeftButtonUp += delegate { OnDiscordIndicatorClick(); };
+
+        lblIndMusic = MakeIndicator("● Треки: проверка... ⚙", 260, 5, 250, ind);
+        lblIndMusic.Cursor = Cursors.Hand;
+        lblIndMusic.MouseLeftButtonUp += BtnBrowse_Click;
+        lblIndMusic.MouseEnter += delegate { lblIndMusic.FontWeight = FontWeights.SemiBold; };
+        lblIndMusic.MouseLeave += delegate { lblIndMusic.FontWeight = FontWeights.Normal; };
+        ToolTipService.SetToolTip(lblIndMusic, "Нажмите, чтобы изменить путь к папке RadioMusic");
+
+        lblIndAudio = MakeIndicator("● VR Аудио: проверка... ⚙", 8, 23, 245, ind);
+        lblIndAudio.Cursor = Cursors.Hand;
+        lblIndAudio.MouseLeftButtonUp += BtnAudioSettings_Click;
+        lblIndAudio.MouseEnter += delegate { lblIndAudio.FontWeight = FontWeights.SemiBold; };
+        lblIndAudio.MouseLeave += delegate { lblIndAudio.FontWeight = FontWeights.Normal; };
+        ToolTipService.SetToolTip(lblIndAudio, "Нажмите, чтобы выбрать наушники и микрофон VR-шлема");
+
+        lblIndPilot = MakeIndicator("● Пилот: —", 260, 23, 250, ind);
+        lblIndPilot.Foreground = VtolQol.Ui.UiTheme.CyanBrush;
+
+        lblIndSteam = MakeIndicator("● Steam: проверка... ⚙", 8, 41, 245, ind);
+        lblIndSteam.Cursor = Cursors.Hand;
+        lblIndSteam.MouseLeftButtonUp += delegate { OnSteamIndicatorClick(); };
+        lblIndSteam.MouseEnter += delegate { lblIndSteam.FontWeight = FontWeights.SemiBold; };
+        lblIndSteam.MouseLeave += delegate { lblIndSteam.FontWeight = FontWeights.Normal; };
+        ToolTipService.SetToolTip(lblIndSteam, "Нажмите, чтобы проверить интеграцию со Steam");
+
+        lblIndNet = MakeIndicator("● Сеть: проверка... ↻", 260, 41, 250, ind);
+        lblIndNet.Cursor = Cursors.Hand;
+        lblIndNet.MouseLeftButtonUp += delegate
+        {
             netState = 0;
             RefreshStatusIndicators();
             TriggerNetworkCheck(true);
         };
-        lblIndNet.MouseEnter += (s, e) => { lblIndNet.Font = indFontUnderline; };
-        lblIndNet.MouseLeave += (s, e) => { lblIndNet.Font = indFontNormal; };
-        indTip.SetToolTip(lblIndNet, "Проверка доступа к YouTube, Discord и Steam (нажмите для повтора)");
+        lblIndNet.MouseEnter += delegate { lblIndNet.FontWeight = FontWeights.SemiBold; };
+        lblIndNet.MouseLeave += delegate { lblIndNet.FontWeight = FontWeights.Normal; };
+        ToolTipService.SetToolTip(lblIndNet, "Проверка доступа к YouTube, Discord и Steam (нажмите для повтора)");
 
-        pnlIndicators.Controls.Add(lblIndDiscord);
-        pnlIndicators.Controls.Add(lblIndMusic);
-        pnlIndicators.Controls.Add(lblIndAudio);
-        pnlIndicators.Controls.Add(lblIndPilot);
-        pnlIndicators.Controls.Add(lblIndSteam);
-        pnlIndicators.Controls.Add(lblIndNet);
+        // ---- подвал: ссылки на логи и подпись ----
+        TextBlock lblAppLog = MakeLink("🐞 лог проги", 22, 363, root);
+        lblAppLog.MouseLeftButtonUp += delegate { try { Process.Start("notepad.exe", AppLogger.GetLogPath()); } catch { } };
 
-        Label lblAppLog = new Label();
-        lblAppLog.Text = "🐞 лог проги";
-        lblAppLog.Font = new Font("Consolas", 8f, FontStyle.Regular);
-        lblAppLog.ForeColor = Color.FromArgb(75, 130, 100);
-        lblAppLog.BackColor = Color.Transparent;
-        lblAppLog.Location = new Point(22, 355);
-        lblAppLog.AutoSize = true;
-        lblAppLog.Cursor = Cursors.Hand;
-        lblAppLog.MouseEnter += (s, e) => { lblAppLog.ForeColor = Color.FromArgb(0, 255, 102); };
-        lblAppLog.MouseLeave += (s, e) => { lblAppLog.ForeColor = Color.FromArgb(75, 130, 100); };
-        lblAppLog.Click += (s, e) => { try { Process.Start("notepad.exe", AppLogger.GetLogPath()); } catch { } };
-        this.Controls.Add(lblAppLog);
+        TextBlock lblGameLog = MakeLink("🔧 лог игры", 122, 363, root);
+        lblGameLog.MouseLeftButtonUp += BtnDiagnostics_Click;
 
-        Label lblGameLog = new Label();
-        lblGameLog.Text = "🔧 лог игры";
-        lblGameLog.Font = new Font("Consolas", 8f, FontStyle.Regular);
-        lblGameLog.ForeColor = Color.FromArgb(75, 130, 100);
-        lblGameLog.BackColor = Color.Transparent;
-        lblGameLog.Location = new Point(122, 355);
-        lblGameLog.AutoSize = true;
-        lblGameLog.Cursor = Cursors.Hand;
-        lblGameLog.MouseEnter += (s, e) => { lblGameLog.ForeColor = Color.FromArgb(0, 255, 102); };
-        lblGameLog.MouseLeave += (s, e) => { lblGameLog.ForeColor = Color.FromArgb(75, 130, 100); };
-        lblGameLog.Click += new EventHandler(BtnDiagnostics_Click);
-        this.Controls.Add(lblGameLog);
-
-        Label lblAuthor = new Label();
+        TextBlock lblAuthor = new TextBlock();
         lblAuthor.Text = "by L.Shutze";
-        lblAuthor.Font = new Font("Consolas", 8f, FontStyle.Italic);
-        lblAuthor.ForeColor = Color.FromArgb(85, 140, 110);
-        lblAuthor.BackColor = Color.Transparent;
-        lblAuthor.Location = new Point(468, 355);
-        lblAuthor.AutoSize = true;
-        this.Controls.Add(lblAuthor);
-        uiStatusTimer = new System.Windows.Forms.Timer();
-        uiStatusTimer.Interval = 1500;
-        uiStatusTimer.Tick += (s, e) => RefreshStatusIndicators();
+        lblAuthor.FontFamily = VtolQol.Ui.UiTheme.UiFamily;
+        lblAuthor.FontSize = VtolQol.Ui.UiTheme.SmallSize;
+        lblAuthor.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
+        Canvas.SetLeft(lblAuthor, 468);
+        Canvas.SetTop(lblAuthor, 363);
+        root.Children.Add(lblAuthor);
+
+        Content = root;
+
+        uiStatusTimer = new DispatcherTimer();
+        uiStatusTimer.Interval = TimeSpan.FromMilliseconds(1500);
+        uiStatusTimer.Tick += delegate { RefreshStatusIndicators(); };
         uiStatusTimer.Start();
-        this.FormClosing += new FormClosingEventHandler(MainForm_FormClosing);
-        this.Shown += new EventHandler(MainForm_Shown);
+
+        Closed += MainWindow_Closed;
+        Loaded += MainWindow_Shown;
+    }
+
+    private VtolQol.Ui.GlowButton MakeButton(string text, VtolQol.Ui.BtnKind kind, Color accent, double left, double top, double width, double height, Canvas host)
+    {
+        VtolQol.Ui.GlowButton b = new VtolQol.Ui.GlowButton();
+        b.Content = text;
+        b.Kind = kind;
+        b.AccentColor = accent;
+        b.Width = width;
+        b.Height = height;
+        b.FontFamily = VtolQol.Ui.UiTheme.UiFamily;
+        b.FontSize = VtolQol.Ui.UiTheme.UiSize;
+        b.FontWeight = FontWeights.SemiBold;
+        Canvas.SetLeft(b, left);
+        Canvas.SetTop(b, top);
+        host.Children.Add(b);
+        return b;
+    }
+
+    private TextBlock MakeIndicator(string text, double left, double top, double width, Canvas host)
+    {
+        TextBlock tb = new TextBlock();
+        tb.Text = text;
+        tb.FontFamily = VtolQol.Ui.UiTheme.MonoFamily;
+        tb.FontSize = 11.33;                        // 8.5 pt
+        tb.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
+        tb.Width = width;
+        // Обрезка многоточием — страховка от «расползания» статуса на соседа:
+        // строка статуса меняется в рантайме, и однажды длинный вариант уже
+        // наехал на правый индикатор (проба поймала OVERLAP на 51 px).
+        tb.TextTrimming = TextTrimming.CharacterEllipsis;
+        Canvas.SetLeft(tb, left);
+        Canvas.SetTop(tb, top);
+        host.Children.Add(tb);
+        return tb;
+    }
+
+    private TextBlock MakeLink(string text, double left, double top, Canvas host)
+    {
+        TextBlock tb = new TextBlock();
+        tb.Text = text;
+        tb.FontFamily = VtolQol.Ui.UiTheme.MonoFamily;
+        tb.FontSize = VtolQol.Ui.UiTheme.SmallSize;
+        tb.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
+        tb.Cursor = Cursors.Hand;
+        tb.MouseEnter += delegate { tb.Foreground = VtolQol.Ui.UiTheme.AccentBrush; };
+        tb.MouseLeave += delegate { tb.Foreground = VtolQol.Ui.UiTheme.TextDimBrush; };
+        Canvas.SetLeft(tb, left);
+        Canvas.SetTop(tb, top);
+        host.Children.Add(tb);
+        return tb;
     }
 
     private void OpenSettingsDialog()
     {
-        if (BringExistingToFront(openSettingsForm)) return;
-        openSettingsForm = new SettingsDialogForm();
-        openSettingsForm.FormClosed += (s, e) => {
-            SettingsDialogForm dlg = openSettingsForm;
-            openSettingsForm = null;
-            if (dlg == null) return;
-            optShuffle = dlg.ChkShuffle.Checked;
-            optLoudNorm = dlg.ChkLoudNorm.Checked;
-            optDiscord = dlg.ChkDiscord.Checked;
-            optDucking = dlg.ChkDucking.Checked;
-            optAudioSwitch = dlg.ChkAudioSwitch.Checked;
-            optDiagnostics = dlg.ChkDiagnostics.Checked;
-            optKillSound = dlg.ChkKillSound.Checked;
+        // Окно «Опции» уже переписано на WPF (SettingsWindow). Пока главное окно
+        // остаётся WinForms, диалог открывается модально — WPF-окно под циклом
+        // диспетчера работает так же, как WinForms-форма.
+        if (openSettingsWindow != null)
+        {
+            openSettingsWindow.Activate();
+            return;
+        }
 
-            tracker.DiscordEnabled = optDiscord;
-            tracker.DuckingEnabled = optDucking;
-            tracker.AudioSwitchEnabled = optAudioSwitch;
-            tracker.DiagnosticsEnabled = optDiagnostics;
-            SaveCheckboxSettings();
-            RefreshStatusIndicators();
-        };
-        openSettingsForm.Show(this);
+        VtolQol.Ui.SettingsWindow dlg = new VtolQol.Ui.SettingsWindow();
+        openSettingsWindow = dlg;
+        try
+        {
+            dlg.ShowDialog();
+        }
+        finally
+        {
+            openSettingsWindow = null;
+        }
+
+        // Флаги читаются после закрытия — как было с SettingsDialogForm.
+        optShuffle = dlg.ChkShuffle.IsChecked == true;
+        optLoudNorm = dlg.ChkLoudNorm.IsChecked == true;
+        optDiscord = dlg.ChkDiscord.IsChecked == true;
+        optDucking = dlg.ChkDucking.IsChecked == true;
+        optAudioSwitch = dlg.ChkAudioSwitch.IsChecked == true;
+        optDiagnostics = dlg.ChkDiagnostics.IsChecked == true;
+        optKillSound = dlg.ChkKillSound.IsChecked == true;
+
+        tracker.DiscordEnabled = optDiscord;
+        tracker.DuckingEnabled = optDucking;
+        tracker.AudioSwitchEnabled = optAudioSwitch;
+        tracker.DiagnosticsEnabled = optDiagnostics;
+        SaveCheckboxSettings();
+        RefreshStatusIndicators();
     }
-    private void MainForm_Shown(object sender, EventArgs e)
+    private void MainWindow_Shown(object sender, RoutedEventArgs e)
     {
-        if (DebriefRadarForm.PerfTestActive)
+        // Диагностические режимы окно не показывают вовсе, но окно поднимает и
+        // проба вёрстки (--ui-probe main). В ней нельзя запускать трекер и
+        // синхронизацию со Steam: это фон, сеть и чужие конфиги.
+        if (AppState.DiagnosticMode)
+        {
+            RefreshStatusIndicators();
+            return;
+        }
+
+        if (VtolQol.Ui.DebriefWindow.PerfTestActive)
         {
             // Режим автотеста производительности 2D: сразу открываем разбор боя,
             // он сам загрузит повтор, снимет с паузы и прогонит цикл зума с логированием.
@@ -525,7 +446,10 @@ public class MainForm : Form
         tracker.DuckingEnabled = optDucking;
         tracker.AudioSwitchEnabled = optAudioSwitch;
         tracker.DiagnosticsEnabled = optDiagnostics;
-        tracker.Start();
+        // Трекер поднимаем только когда мьютекс наш: если игру уже ведёт --shuffle,
+        // второй трекер запомнит подменённые VR-устройства как исходные и вернёт
+        // звук не туда (см. AppState.TrackerOwnedHere).
+        if (AppState.TrackerOwnedHere) tracker.Start();
         RefreshStatusIndicators();
     }
 
@@ -579,7 +503,7 @@ public class MainForm : Form
                     else netState = 2;
                 }
 
-                try { this.BeginInvoke(new Action(RefreshStatusIndicators)); } catch { }
+                try { this.Dispatcher.BeginInvoke(new Action(RefreshStatusIndicators)); } catch { }
             }
             catch
             {
@@ -667,39 +591,39 @@ public class MainForm : Form
         if (!optDiscord)
         {
             lblIndDiscord.Text = "● Discord: выключен";
-            lblIndDiscord.ForeColor = Color.Gray;
-            lblIndDiscord.Cursor = Cursors.Default;
+            lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.TextMuteBrush;
+            lblIndDiscord.Cursor = Cursors.Arrow;
         }
         else if (tracker.IsDiscordAccessDenied)
         {
             lblIndDiscord.Text = "● Discord: права админа ⚙";
-            lblIndDiscord.ForeColor = Color.OrangeRed;
+            lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 69, 0));
             lblIndDiscord.Cursor = Cursors.Hand;
         }
         else if (!discordProcRunning)
         {
             lblIndDiscord.Text = "● Discord: не запущен ⚙";
-            lblIndDiscord.ForeColor = Color.OrangeRed;
+            lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 69, 0));
             lblIndDiscord.Cursor = Cursors.Hand;
         }
         else if (tracker.IsDiscordConnected && tracker.IsDiscordLoggedIn)
         {
             string u = !string.IsNullOrEmpty(tracker.DiscordUsername) ? (" (" + tracker.DiscordUsername + ")") : "";
             lblIndDiscord.Text = tracker.IsGameActive ? ("● Discord: активен" + u) : ("● Discord: вход выполнен" + u);
-            lblIndDiscord.ForeColor = Color.FromArgb(0, 255, 102);
-            lblIndDiscord.Cursor = Cursors.Default;
+            lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.AccentBrush;
+            lblIndDiscord.Cursor = Cursors.Arrow;
         }
         else if (tracker.IsDiscordConnected && !tracker.IsDiscordLoggedIn)
         {
             lblIndDiscord.Text = "● Discord: не выполнен вход";
-            lblIndDiscord.ForeColor = Color.Gold;
-            lblIndDiscord.Cursor = Cursors.Default;
+            lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
+            lblIndDiscord.Cursor = Cursors.Arrow;
         }
         else
         {
             lblIndDiscord.Text = "● Discord: запущен (вход/ожидание)";
-            lblIndDiscord.ForeColor = Color.FromArgb(140, 220, 175);
-            lblIndDiscord.Cursor = Cursors.Default;
+            lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
+            lblIndDiscord.Cursor = Cursors.Arrow;
         }
 
         string mDir = txtPath.Text.Trim('"');
@@ -707,12 +631,12 @@ public class MainForm : Form
         {
             int count = Math.Max(0, bgTrackCount);
             lblIndMusic.Text = "● RadioMusic: " + count + " тр. ⚙";
-            lblIndMusic.ForeColor = count > 0 ? Color.FromArgb(0, 255, 102) : Color.Gold;
+            lblIndMusic.Foreground = count > 0 ? VtolQol.Ui.UiTheme.AccentBrush : VtolQol.Ui.UiTheme.WarnBrush;
         }
         else
         {
             lblIndMusic.Text = "● RadioMusic: задать путь ⚙";
-            lblIndMusic.ForeColor = Color.OrangeRed;
+            lblIndMusic.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 69, 0));
         }
 
         string vrPb = SettingsManager.Get("VrPlaybackId", "");
@@ -720,59 +644,65 @@ public class MainForm : Form
         if (!optAudioSwitch)
         {
             lblIndAudio.Text = "● VR Аудио: выключено ⚙";
-            lblIndAudio.ForeColor = Color.Gray;
+            lblIndAudio.Foreground = VtolQol.Ui.UiTheme.TextMuteBrush;
         }
         else if (!string.IsNullOrEmpty(vrPb) || !string.IsNullOrEmpty(vrCp))
         {
             lblIndAudio.Text = "● VR Аудио: настроено ⚙";
-            lblIndAudio.ForeColor = Color.FromArgb(0, 255, 102);
+            lblIndAudio.Foreground = VtolQol.Ui.UiTheme.AccentBrush;
         }
         else
         {
             lblIndAudio.Text = "● VR Аудио: не выбрано ⚙";
-            lblIndAudio.ForeColor = Color.Gold;
+            lblIndAudio.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
         }
 
         string pilot = tracker.ActivePilotName;
         if (tracker.IsGameActive)
         {
             lblIndPilot.Text = "● " + (pilot != "—" ? pilot + ": " : "") + tracker.ActiveFlightSummary;
-            lblIndPilot.ForeColor = Color.Cyan;
+            lblIndPilot.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(0, 255, 255));
         }
         else
         {
             lblIndPilot.Text = "● Игра: не запущена";
-            lblIndPilot.ForeColor = Color.Silver;
+            lblIndPilot.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
         }
 
         if (lblIndSteam != null)
         {
             bool steamRunning = bgSteamRunning;
-            string appBat = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL", "Shuffle.bat");
-            bool batReady = File.Exists(appBat);
+            // Автозапуск пишет SilentSync: основной путь — рядом с exe, а в AppData только
+            // если папка программы недоступна на запись. Раньше индикатор смотрел ТОЛЬКО
+            // на AppData-файл: на чистой машине его не было никогда (вечное «настроить
+            // автозапуск»), а здесь зелёный «✔» держался на файле от 28.11, который
+            // запускал старую копию программы из AppData.
+            string batNearExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Shuffle.bat");
+            string batFallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL", "Shuffle.bat");
+            bool batReady = File.Exists(batNearExe) || File.Exists(batFallback);
             // Программа в ограниченном режиме: сама запустить Steam она не может —
             // клиент унаследует ограничения и покажет ошибку реестра. Подсказываем заранее.
             bool steamLaunchRestricted = !CanWriteSteamRegistry();
 
             if (steamLaunchRestricted && !steamRunning)
             {
-                lblIndSteam.Text = "● Steam: запустите вручную (ограниченный режим) ⚙";
-                lblIndSteam.ForeColor = Color.Gold;
+                lblIndSteam.Text = "● Steam: огран. доступ ⚙";   // длинный вариант не влезал в колонку 245 px
+                lblIndSteam.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
             }
             else if (steamRunning && batReady)
             {
                 lblIndSteam.Text = "● Steam: подключён ✔";
-                lblIndSteam.ForeColor = Color.FromArgb(0, 255, 102);
+                lblIndSteam.Foreground = VtolQol.Ui.UiTheme.AccentBrush;
             }
             else if (steamRunning && !batReady)
             {
                 lblIndSteam.Text = "● Steam: настроить автозапуск ⚙";
-                lblIndSteam.ForeColor = Color.Gold;
+                lblIndSteam.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
             }
             else
             {
                 lblIndSteam.Text = "● Steam: не запущен ⚙";
-                lblIndSteam.ForeColor = Color.OrangeRed;
+                lblIndSteam.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 69, 0));
             }
         }
 
@@ -783,43 +713,41 @@ public class MainForm : Form
             if (netState == 0)
             {
                 lblIndNet.Text = "● Сеть: проверка... ↻";
-                lblIndNet.ForeColor = Color.Silver;
+                lblIndNet.Foreground = VtolQol.Ui.UiTheme.TextDimBrush;
             }
             else if (netState == 3)
             {
                 lblIndNet.Text = "● Сеть: нет интернета ✖";
-                lblIndNet.ForeColor = Color.OrangeRed;
+                lblIndNet.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 69, 0));
             }
             else if (hasVpn)
             {
                 // При включённом VPN всегда показываем состояние каждого сервиса (YT, DC, STM)
                 lblIndNet.Text = string.Format("● VPN: YT{0} DC{1} STM{2}",
                     netYtOk ? "✔" : "✖", netDcOk ? "✔" : "✖", netStmOk ? "✔" : "✖");
-                lblIndNet.ForeColor = (netState == 1) ? Color.Cyan : Color.Gold;
+                lblIndNet.Foreground = (netState == 1) ? VtolQol.Ui.UiTheme.B(Color.FromRgb(0, 255, 255)) : VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
             }
             else if (netState == 1)
             {
                 lblIndNet.Text = "● Сеть: Прямое соединение ✔";
-                lblIndNet.ForeColor = Color.FromArgb(0, 255, 102);
+                lblIndNet.Foreground = VtolQol.Ui.UiTheme.AccentBrush;
             }
             else
             {
                 lblIndNet.Text = string.Format("● Прямое: YT{0} DC{1} STM{2}",
                     netYtOk ? "✔" : "✖", netDcOk ? "✔" : "✖", netStmOk ? "✔" : "✖");
-                lblIndNet.ForeColor = Color.Gold;
+                lblIndNet.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
             }
 
-            if (indTipRef != null)
-            {
-                string tipText = string.Format(
-                    "Маршрут: {0}\nYouTube: {1} | Discord: {2} | Steam: {3}\n(Нажмите для принудительной проверки)",
-                    hasVpn ? ("VPN / туннель (" + netVpnName + ")") : "Прямое подключение (без VPN)",
-                    netYtOk ? "доступен" : "недоступен",
-                    netDcOk ? "доступен" : "недоступен",
-                    netStmOk ? "доступен" : "недоступен");
-                if (indTipRef.GetToolTip(lblIndNet) != tipText)
-                    indTipRef.SetToolTip(lblIndNet, tipText);
-            }
+            // Подсказка индикатора сети: в WPF это присоединённое свойство
+            // ToolTipService, поэтому выставляем её на каждом обновлении.
+            string tipText = string.Format(
+                "Маршрут: {0}\nYouTube: {1} | Discord: {2} | Steam: {3}\n(Нажмите для принудительной проверки)",
+                hasVpn ? ("VPN / туннель (" + netVpnName + ")") : "Прямое подключение (без VPN)",
+                netYtOk ? "доступен" : "недоступен",
+                netDcOk ? "доступен" : "недоступен",
+                netStmOk ? "доступен" : "недоступен");
+            ToolTipService.SetToolTip(lblIndNet, tipText);
         }
     }
 
@@ -840,22 +768,27 @@ public class MainForm : Form
 
     private void BtnBrowse_Click(object sender, EventArgs e)
     {
-        using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+        // Выбор папки — своё WPF-окно (UiFolderPicker): FolderBrowserDialog из
+        // WinForms больше не используется (§14 AGENTS.md).
+        string picked = VtolQol.Ui.UiFolderPicker.Pick(this, txtPath.Text);
+        if (picked != null)
         {
-            fbd.Description = "Выберите папку RadioMusic в директории VTOL VR (текущая: " + txtPath.Text + ")";
-            if (!string.IsNullOrEmpty(txtPath.Text) && Directory.Exists(txtPath.Text))
-                fbd.SelectedPath = txtPath.Text;
-            if (fbd.ShowDialog() == DialogResult.OK)
-            {
-                txtPath.Text = fbd.SelectedPath;
-                SaveCheckboxSettings();
-                RefreshStatusIndicators();
-            }
+            txtPath.Text = picked;
+            SaveCheckboxSettings();
+            RefreshStatusIndicators();
         }
     }
 
     private void BtnInstall_Click(object sender, EventArgs e)
     {
+        // Перезапуск Steam выполняется в фоне, окно при этом живое: второе нажатие
+        // не должно убивать steamwebhelper повторно, оно только сообщает о ходе дела.
+        if (steamRestartBusy)
+        {
+            UpdateStatus("Перезапускаю Steam — дождитесь завершения...", 40);
+            return;
+        }
+
         SaveCheckboxSettings();
         // Синхронизацию делаем в фоне, чтобы не подвешивать окно на время работы с файлами.
         ThreadPool.QueueUserWorkItem(delegate { SilentSync(false); });
@@ -885,11 +818,11 @@ public class MainForm : Form
         if (!steamRunning && elevated)
         {
             UpdateStatus("Запустите Steam обычным ярлыком (не от имени администратора).", 0);
-            MessageBox.Show(this,
+            VtolQol.Ui.UiMessageBox.Show(this,
                 "Steam не запущен, а программа работает от имени администратора.\n\n"
                 + "Сначала запустите Steam обычным ярлыком (меню «Пуск», не от имени администратора). "
                 + "После этого кнопка будет запускать игру нормально.",
-                "Сначала запустите Steam", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "Сначала запустите Steam", false);
             return;
         }
 
@@ -913,42 +846,49 @@ public class MainForm : Form
             if (elevated)
             {
                 UpdateStatus("Steam работает некорректно. Перезапустите его вручную.", 0);
-                MessageBox.Show(this,
+                VtolQol.Ui.UiMessageBox.Show(this,
                     "Steam запущен некорректно (нет процесса steamwebhelper), поэтому команда запуска игры до него не доходит.\n\n"
                     + "Перезапустите Steam вручную: закройте его и откройте обычным ярлыком.",
-                    "Steam работает некорректно", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    "Steam работает некорректно", false);
                 return;
             }
 
-            DialogResult fix = MessageBox.Show(this,
+            bool fix = VtolQol.Ui.UiMessageBox.Ask(
                 "Steam запущен некорректно (нет процесса steamwebhelper), поэтому команда запуска игры до него не доходит.\n\n"
                 + "Перезапустить Steam автоматически? Он будет закрыт и открыт заново обычным способом.",
-                "Steam работает некорректно", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (fix != DialogResult.Yes)
+                "Steam работает некорректно");
+            if (!fix)
             {
                 UpdateStatus("Перезапустите Steam вручную и нажмите кнопку снова.", 0);
                 return;
             }
 
             UpdateStatus("Перезапускаю Steam...", 40);
-            try
+            // Закрытие и повторный запуск Steam (Thread.Sleep(3000) и ожидание
+            // steamwebhelper до 60 с) уводим в фон: в UI-потоке окно не перерисовывалось
+            // до ~63 секунд, Windows показывал «Не отвечает», статус «Перезапускаю Steam...»
+            // физически не успевал отрисоваться, а человек закрывал программу ровно
+            // в середине перезапуска клиента.
+            steamRestartBusy = true;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                foreach (Process sp in Process.GetProcessesByName("steam")) { try { sp.Kill(); } catch { } sp.Dispose(); }
-                foreach (Process sp in Process.GetProcessesByName("steamwebhelper")) { try { sp.Kill(); } catch { } sp.Dispose(); }
-                Thread.Sleep(3000);
-                Process.Start(new ProcessStartInfo("steam://open/main") { UseShellExecute = true });
-
-                for (int i = 0; i < 60; i++)
-                {
-                    Thread.Sleep(1000);
-                    if (Process.GetProcessesByName("steamwebhelper").Length > 0) break;
-                }
-                AppLogger.Log("STEAM", "После перезапуска: steam=" + Process.GetProcessesByName("steam").Length
-                    + " webhelper=" + Process.GetProcessesByName("steamwebhelper").Length);
-            }
-            catch (Exception exRestart) { AppLogger.Error("STEAM", "Перезапуск Steam", exRestart); }
+                try { RestartSteamBlocking(); }
+                finally { steamRestartBusy = false; }
+                // Пуск игры продолжаем в UI-потоке: дальше работают UpdateStatus
+                // и модальные диалоги.
+                try { Dispatcher.BeginInvoke(new Action(delegate { LaunchGameViaSteam(steamRunning); })); } catch { }
+            });
+            return;
         }
 
+        LaunchGameViaSteam(steamRunning);
+    }
+
+    // Запуск игры через Steam и проверка, что процесс игры действительно появился.
+    // Вынесено из обработчика кнопки: после фонового перезапуска Steam этот шаг
+    // продолжается из колбэка, то есть тоже в UI-потоке (модальные диалоги ниже).
+    private void LaunchGameViaSteam(bool steamRunning)
+    {
         UpdateStatus(steamRunning ? "Запускаю VTOL VR через Steam..." : "Запускаю Steam и VTOL VR...", 60);
 
         try
@@ -959,8 +899,8 @@ public class MainForm : Form
         {
             AppLogger.Error("STEAM", "Запуск steam://rungameid/667970", exStart);
             UpdateStatus("Не удалось запустить игру: " + exStart.Message, 0);
-            MessageBox.Show(this, "Не удалось запустить VTOL VR:\n" + exStart.Message,
-                "Ошибка запуска", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            VtolQol.Ui.UiMessageBox.Show(this, "Не удалось запустить VTOL VR:\n" + exStart.Message,
+                "Ошибка запуска", false);
             return;
         }
 
@@ -994,69 +934,136 @@ public class MainForm : Form
         });
     }
 
+    // Перезапуск Steam из некорректного состояния (steam.exe есть, steamwebhelper нет).
+    // Внутри Thread.Sleep и ожидание до 60 секунд, поэтому вызывать ТОЛЬКО из фона:
+    // в UI-потоке это и давало окно «Не отвечает» (см. BtnInstall_Click).
+    private void RestartSteamBlocking()
+    {
+        try
+        {
+            foreach (Process sp in Process.GetProcessesByName("steam")) { try { sp.Kill(); } catch { } sp.Dispose(); }
+            foreach (Process sp in Process.GetProcessesByName("steamwebhelper")) { try { sp.Kill(); } catch { } sp.Dispose(); }
+            Thread.Sleep(3000);
+            Process.Start(new ProcessStartInfo("steam://open/main") { UseShellExecute = true });
+
+            for (int i = 0; i < 60; i++)
+            {
+                Thread.Sleep(1000);
+                if (Process.GetProcessesByName("steamwebhelper").Length > 0) break;
+            }
+            AppLogger.Log("STEAM", "После перезапуска: steam=" + Process.GetProcessesByName("steam").Length
+                + " webhelper=" + Process.GetProcessesByName("steamwebhelper").Length);
+        }
+        catch (Exception exRestart) { AppLogger.Error("STEAM", "Перезапуск Steam", exRestart); }
+    }
+
     private void BtnServers_Click(object sender, EventArgs e)
     {
-        if (BringExistingToFront(openServersForm)) return;
+        // Браузер серверов уже WPF (ServerBrowserWindow, §14 AGENTS.md).
+        if (openServersWindow != null)
+        {
+            openServersWindow.Activate();
+            return;
+        }
         string dir = txtPath.Text.Trim('"');
         string gameRoot = Directory.Exists(dir) ? Path.GetFullPath(Path.Combine(dir, "..")) : "";
-        openServersForm = new ServerBrowserForm(gameRoot);
-        openServersForm.FormClosed += (s, ev) => { openServersForm = null; };
-        openServersForm.Show(this);
+        VtolQol.Ui.ServerBrowserWindow w = new VtolQol.Ui.ServerBrowserWindow(gameRoot);
+        openServersWindow = w;
+        w.Closed += delegate { openServersWindow = null; };
+        w.Show();
     }
 
     private void BtnManageMusic_Click(object sender, EventArgs e)
     {
-        if (BringExistingToFront(openMusicForm)) return;
+        // Окно «Треки» уже WPF (MusicManagerWindow, §14 AGENTS.md).
+        if (openMusicWindow != null)
+        {
+            openMusicWindow.Activate();
+            return;
+        }
         string dir = txtPath.Text.Trim('"');
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
         {
-            MessageBox.Show(this, "Сначала укажите корректную папку RadioMusic!", "Внимание", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            VtolQol.Ui.UiMessageBox.Show(this, "Сначала укажите корректную папку RadioMusic!", "Внимание", false);
             return;
         }
-        openMusicForm = new MusicManagerForm(dir);
-        openMusicForm.FormClosed += (s, ev) => { openMusicForm = null; };
-        openMusicForm.Show(this);
+        VtolQol.Ui.MusicManagerWindow w = new VtolQol.Ui.MusicManagerWindow(dir);
+        openMusicWindow = w;
+        w.Closed += delegate { openMusicWindow = null; };
+        w.Show();
     }
 
     private void BtnLiveryManager_Click(object sender, EventArgs e)
     {
-        if (BringExistingToFront(openLiveryForm)) return;
+        if (openLiveryWindow != null) { openLiveryWindow.Activate(); return; }
         string dir = txtPath.Text.Trim('"');
         string gameRoot = Directory.Exists(dir) ? Path.GetFullPath(Path.Combine(dir, "..")) : "";
-        openLiveryForm = new LiveryManagerForm(gameRoot);
-        openLiveryForm.FormClosed += (s, ev) => { openLiveryForm = null; };
-        openLiveryForm.Show(this);
+        LiveryManagerWindow lw = new LiveryManagerWindow(gameRoot);
+        // Ссылка раньше НЕ сохранялась, поэтому проверка openLiveryWindow выше была
+        // мертва и каждое нажатие открывало новое окно (и новый скан ливрей).
+        openLiveryWindow = lw;
+        lw.Closed += delegate { openLiveryWindow = null; };
+        lw.Show();
     }
 
     private void BtnDebrief_Click(object sender, EventArgs e)
     {
-        if (BringExistingToFront(openDebriefForm)) return;
-        openDebriefForm = new DebriefRadarForm();
-        openDebriefForm.FormClosed += (s, ev) => { openDebriefForm = null; };
-        openDebriefForm.Show(this);
+        if (openDebriefWindow != null) { openDebriefWindow.Activate(); return; }
+        VtolQol.Ui.DebriefWindow dw = new VtolQol.Ui.DebriefWindow();
+        openDebriefWindow = dw;
+        dw.Closed += delegate { openDebriefWindow = null; };
+        dw.Show();
+    }
+
+    private void BtnStats_Click(object sender, EventArgs e)
+    {
+        if (openStatsWindow != null)
+        {
+            openStatsWindow.Activate();
+            return;
+        }
+        // Окно статистики уже WPF (StatsCenterWindow, §14 AGENTS.md).
+        VtolQol.Ui.StatsCenterWindow sw = new VtolQol.Ui.StatsCenterWindow();
+        openStatsWindow = sw;
+        sw.Closed += delegate { openStatsWindow = null; };
+        sw.Show();
     }
 
     private void BtnAudioSettings_Click(object sender, EventArgs e)
     {
-        if (BringExistingToFront(openAudioForm)) return;
-        openAudioForm = new AudioSettingsForm();
-        openAudioForm.FormClosed += (s, ev) => { openAudioForm = null; };
-        openAudioForm.Show(this);
+        // Окно переписано на WPF (AudioSettingsWindow). Открывается немодально,
+        // как и раньше; поле очищаем по событию Closed.
+        if (openAudioWindow != null)
+        {
+            openAudioWindow.Activate();
+            return;
+        }
+        VtolQol.Ui.AudioSettingsWindow w = new VtolQol.Ui.AudioSettingsWindow();
+        openAudioWindow = w;
+        w.Closed += delegate { openAudioWindow = null; };
+        w.Show();
     }
 
     private void BtnDiagnostics_Click(object sender, EventArgs e)
     {
-        if (BringExistingToFront(openDiagForm)) return;
-        openDiagForm = new LogDiagnosticsForm();
-        openDiagForm.FormClosed += (s, ev) => {
-            openDiagForm = null;
+        if (openDiagWindow != null)
+        {
+            openDiagWindow.Activate();
+            return;
+        }
+        VtolQol.Ui.LogDiagnosticsWindow w = new VtolQol.Ui.LogDiagnosticsWindow();
+        openDiagWindow = w;
+        w.Closed += delegate
+        {
+            openDiagWindow = null;
+            // Флаг мог быть сохранён внутри окна — подхватываем, как раньше.
             optDiagnostics = SettingsManager.GetBool("DiagnosticsEnabled", false);
             tracker.DiagnosticsEnabled = optDiagnostics;
         };
-        openDiagForm.Show(this);
+        w.Show();
     }
 
-    private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
+    private void MainWindow_Closed(object sender, EventArgs e)
     {
         SaveCheckboxSettings();
         // Гасим дочерний процесс загрузки/записи (ffmpeg/yt-dlp), чтобы не оставлять его осиротевшим.
@@ -1070,9 +1077,13 @@ public class MainForm : Form
         if (uiStatusTimer != null)
         {
             uiStatusTimer.Stop();
-            uiStatusTimer.Dispose();
         }
-        Environment.Exit(0);
+
+        // Жёсткий выход из процесса сохранён с прежних времён (см. §8 AGENTS.md):
+        // так гарантированно не остаются незакрытые файлы и дочерние процессы.
+        // Но в диагностическом режиме процесс завершает сам вызывающий код —
+        // иначе проба вёрстки умирает до записи отчёта.
+        if (!AppState.DiagnosticMode) Environment.Exit(0);
     }
 
     private string FindVtolMusicDir()
@@ -1219,23 +1230,53 @@ public class MainForm : Form
 
     private void UpdateStatus(string text, int progress)
     {
-        if (this.InvokeRequired) { try { this.Invoke(new Action<string, int>(UpdateStatus), text, progress); } catch { } return; }
+        if (!Dispatcher.CheckAccess()) { try { Dispatcher.Invoke(new Action<string, int>(UpdateStatus), text, progress); } catch { } return; }
         lblStatus.Text = text;
+        // Полный текст всегда доступен в подсказке: на узком окне строка обрезается.
+        lblStatus.ToolTip = text;
         if (progress >= 0 && progress <= 100) progressBar.Value = progress;
+    }
+
+    // Ожидание в UI-потоке без заморозки окна. Thread.Sleep в обработчике кнопки
+    // останавливает перерисовку: Windows решает, что программа «Не отвечает», и человек
+    // видит последний кадр вместо только что выставленного статуса. Здесь очередь
+    // диспетчера прокачивается, поэтому окно продолжает рисоваться и не седеет.
+    // Таймаут тот же, что был у Thread.Sleep/WaitForExit — меняется только поведение окна.
+    private static void PumpWait(int milliseconds)
+    {
+        if (milliseconds <= 0) return;
+        DispatcherFrame frame = new DispatcherFrame();
+        DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background);
+        timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+        timer.Tick += delegate
+        {
+            timer.Stop();
+            frame.Continue = false;
+        };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
     }
 
     private void SetControlsEnabled(bool enabled)
     {
-        if (this.InvokeRequired) { try { this.Invoke(new Action<bool>(SetControlsEnabled), enabled); } catch { } return; }
-        btnInstall.Enabled = enabled;
-        btnManageMusic.Enabled = enabled;
-        btnLiveryManager.Enabled = enabled;
-        btnDebrief.Enabled = enabled;
-        btnServers.Enabled = enabled;
+        if (!Dispatcher.CheckAccess()) { try { Dispatcher.Invoke(new Action<bool>(SetControlsEnabled), enabled); } catch { } return; }
+        btnInstall.IsEnabled = enabled;
+        btnManageMusic.IsEnabled = enabled;
+        btnLiveryManager.IsEnabled = enabled;
+        btnDebrief.IsEnabled = enabled;
+        btnServers.IsEnabled = enabled;
+        // Двух кнопок в этом перечислении не было (а «ОПЦИИ» вообще жила в локальной
+        // переменной конструктора), поэтому во время загрузки они продолжали открывать
+        // свои окна — в том числе модальные, поверх работающего потока.
+        btnSettings.IsEnabled = enabled;
+        btnStats.IsEnabled = enabled;
         pnlDropZone.AllowDrop = enabled;
-        btnStopDownload.Visible = !enabled;
-        btnStopDownload.Enabled = !enabled;
-        progressBar.Visible = !enabled;
+        // Курсор зоны гасим вместе с приёмом файлов: иначе зона выглядит кликабельной,
+        // хотя клик во время загрузки ничего не делает (см. обработчик MouseLeftButtonUp).
+        pnlDropZone.Cursor = enabled ? Cursors.Hand : Cursors.Arrow;
+        btnStopDownload.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+        btnStopDownload.IsEnabled = !enabled;
+        progressBar.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
         if (enabled) { progressBar.Value = 0; currentWorkerProcess = null; }
     }
 
@@ -1269,16 +1310,16 @@ public class MainForm : Form
     {
         if (e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.UnicodeText) || e.Data.GetDataPresent(DataFormats.Text))
         {
-            e.Effect = DragDropEffects.Copy;
-            pnlDropZone.BackColor = Color.FromArgb(0, 80, 45);
+            e.Effects = DragDropEffects.Copy;
+            pnlDropZone.Background = VtolQol.Ui.UiTheme.B(VtolQol.Ui.UiTheme.Blend(VtolQol.Ui.UiTheme.Glass, VtolQol.Ui.UiTheme.Accent, 0.20));
         }
     }
 
-    private void PnlDropZone_DragLeave(object sender, EventArgs e) { pnlDropZone.BackColor = Color.FromArgb(26, 34, 30); }
+    private void PnlDropZone_DragLeave(object sender, EventArgs e) { pnlDropZone.Background = VtolQol.Ui.UiTheme.GlassLoBrush; }
 
     private void PnlDropZone_DragDrop(object sender, DragEventArgs e)
     {
-        pnlDropZone.BackColor = Color.FromArgb(26, 34, 30);
+        pnlDropZone.Background = VtolQol.Ui.UiTheme.GlassLoBrush;
 
         if (!e.Data.GetDataPresent(DataFormats.FileDrop) && (e.Data.GetDataPresent(DataFormats.UnicodeText) || e.Data.GetDataPresent(DataFormats.Text)))
         {
@@ -1294,7 +1335,9 @@ public class MainForm : Form
         string gameDir = txtPath.Text.Trim('"');
         if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir))
         {
-            MessageBox.Show("Сначала укажите папку RadioMusic!", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            // Владелец обязателен: без него CenterOwner вырождается в центр экрана,
+            // и сообщение не связано с главным окном ни позицией, ни z-порядком.
+            VtolQol.Ui.UiMessageBox.Show(this, "Сначала укажите папку RadioMusic!", "Ошибка", false);
             return;
         }
 
@@ -1307,6 +1350,10 @@ public class MainForm : Form
             return;
         }
         isDownloadBusy = true;
+        // Тот же сброс, что и в StartUrlDownload: ДО показа «СТОП», иначе нажатая
+        // в начале отмена затиралась внутри рабочего потока (после распаковки
+        // ffmpeg и рекурсивного обхода перетащенных папок).
+        isCancelRequested = false;
 
         SetControlsEnabled(false);
         ThreadPool.QueueUserWorkItem(delegate {
@@ -1332,7 +1379,6 @@ public class MainForm : Form
 
                 if (filesToProcess.Count == 0) { UpdateStatus("Не найдено поддерживаемых файлов.", 0); return; }
 
-                isCancelRequested = false;
                 for (int i = 0; i < filesToProcess.Count; i++)
                 {
                     if (isCancelRequested) { UpdateStatus("Обработка отменена.", 0); return; }
@@ -1410,7 +1456,8 @@ public class MainForm : Form
         }
         if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir))
         {
-            MessageBox.Show("Сначала укажите папку RadioMusic!", "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            // Тот же владелец, что и у остальных сообщений этого файла (см. стр. выше).
+            VtolQol.Ui.UiMessageBox.Show(this, "Сначала укажите папку RadioMusic!", "Ошибка", false);
             return;
         }
 
@@ -1420,6 +1467,11 @@ public class MainForm : Form
             return;
         }
         isDownloadBusy = true;
+        // Флаг отмены сбрасываем ЗДЕСЬ, в UI-потоке, ДО показа кнопки «СТОП».
+        // Раньше он обнулялся внутри рабочего потока (после EnsureLatestTools, до 15 с),
+        // поэтому нажатый в начале СТОП затирался и загрузка шла до конца, хотя
+        // программа уже написала «Остановка процесса...».
+        isCancelRequested = false;
 
         SetControlsEnabled(false);
         UpdateStatus("Подготовка загрузчика...", 20);
@@ -1436,7 +1488,10 @@ public class MainForm : Form
                 File.AppendAllText(Path.Combine(appDataDir, "links.txt"), url + "\r\n", Encoding.UTF8);
                 bool isLiveStream = IsDirectAudioStreamUrl(url);
 
-                isCancelRequested = false;
+                // Отмену проверяем ПЕРЕД запуском процесса: СТОП мог быть нажат во время
+                // подготовки загрузчика, когда currentWorkerProcess ещё null и убивать
+                // нечего (см. сброс флага в StartUrlDownload).
+                if (isCancelRequested) { UpdateStatus("Загрузка отменена.", 0); return; }
                 if (isLiveStream && File.Exists(ffmpegPath))
                 {
                     UpdateStatus("Запись прямого радиоэфира (15 мин)...", 60);
@@ -1480,7 +1535,7 @@ public class MainForm : Form
     private void SilentSync(bool firstRun)
     {
         string gameDir = "";
-        try { this.Invoke(new Action(delegate { gameDir = txtPath.Text.Trim('"'); })); } catch { }
+        try { Dispatcher.Invoke(new Action(delegate { gameDir = txtPath.Text.Trim('"'); })); } catch { }
         if (string.IsNullOrEmpty(gameDir) || !Directory.Exists(gameDir)) { UpdateStatus("Укажите папку RadioMusic через Обзор...", 0); return; }
 
         string step = "подготовка";
@@ -1511,6 +1566,16 @@ public class MainForm : Form
                 try { File.Delete(legacyBat); } catch { }
             }
 
+            // Та же уборка своей прежней порчи, но в AppData: тот bat указывал на КОПИЮ
+            // exe в AppData, которой больше нет, а индикатор Steam считал этот файл
+            // признаком настроенного автозапуска (зелёный «✔» при неверной настройке).
+            // Удаление безопасно и повторяемо: файл наш, чужих данных в нём нет.
+            string legacyAppBat = Path.Combine(appFolder, "Shuffle.bat");
+            if (File.Exists(legacyAppBat))
+            {
+                try { File.Delete(legacyAppBat); } catch { }
+            }
+
             step = "запись Shuffle.bat";
             string batBody = "@echo off\r\nstart \"\" /b \"" + targetExeForBat + "\" --shuffle \"" + gameDir + "\"\r\n";
             // Пишем bat РЯДОМ С EXE (папка программы обычно доступна на запись),
@@ -1531,7 +1596,7 @@ public class MainForm : Form
             // Ошибки интеграции со Steam не должны валить всю синхронизацию:
             // показываем понятный текст вместо сырого «Отказано в доступе по пути».
             // Steam: только ТИХОЕ лечение уже испорченного конфига. Свои параметры
-// запуска больше не пишем вообще (шафл делает фоновый трекер), диалогов нет.
+            // запуска больше не пишем вообще (шафл делает фоновый трекер), диалогов нет.
             try
             {
                 RepairSteamConfig();
@@ -1565,82 +1630,12 @@ public class MainForm : Form
         }
     }
 
-    private string UnescapeVdfString(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        StringBuilder sb = new StringBuilder(s.Length);
-        for (int i = 0; i < s.Length; i++)
-        {
-            if (s[i] == '\\' && i + 1 < s.Length)
-            {
-                char next = s[i + 1];
-                if (next == '\\' || next == '"') { sb.Append(next); i++; continue; }
-                if (next == 'n') { sb.Append('\n'); i++; continue; }
-                if (next == 't') { sb.Append('\t'); i++; continue; }
-            }
-            sb.Append(s[i]);
-        }
-        return sb.ToString();
-    }
+    // Здесь были MergeLaunchOptions, UnescapeVdfString, EscapeVdfString и FindVdfBlockBounds.
+    // Они нужны были только записи своих LaunchOptions (ConfigureSteam) и стали мёртвыми
+    // после её удаления: политика запрещает писать параметры запуска, поэтому и разбор
+    // блока приложения в localconfig.vdf держать незачем — осталась только уборка своей
+    // прежней порчи (CleanVdfCorruption), её вызывает RepairSteamConfig.
 
-    private string EscapeVdfString(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
-    }
-
-    private bool FindVdfBlockBounds(string text, string keyName, out int blockStart, out int blockEnd)
-    {
-        blockStart = -1;
-        blockEnd = -1;
-        string pattern = "\"" + keyName + "\"";
-        int idx = 0;
-        bool inQuotes = false;
-
-        while (idx < text.Length)
-        {
-            char c = text[idx];
-            if (c == '\\' && inQuotes) { idx += 2; continue; }
-            if (c == '"')
-            {
-                if (!inQuotes && idx + pattern.Length <= text.Length &&
-                    string.Compare(text, idx, pattern, 0, pattern.Length, StringComparison.Ordinal) == 0)
-                {
-                    int afterKey = idx + pattern.Length;
-                    while (afterKey < text.Length && char.IsWhiteSpace(text[afterKey])) afterKey++;
-                    if (afterKey < text.Length && text[afterKey] == '{')
-                    {
-                        blockStart = idx;
-                        int depth = 0;
-                        bool innerQuotes = false;
-                        for (int j = afterKey; j < text.Length; j++)
-                        {
-                            char cj = text[j];
-                            if (cj == '\\' && innerQuotes) { j++; continue; }
-                            if (cj == '"') { innerQuotes = !innerQuotes; continue; }
-                            if (!innerQuotes)
-                            {
-                                if (cj == '{') depth++;
-                                else if (cj == '}')
-                                {
-                                    depth--;
-                                    if (depth == 0) { blockEnd = j; return true; }
-                                }
-                            }
-                        }
-                        return false;
-                    }
-                }
-                inQuotes = !inQuotes;
-            }
-            idx++;
-        }
-        return false;
-    }
-
-    // Чистит параметры запуска от наших прежних вставок и НИЧЕГО не добавляет.
-    // Шафл теперь делает фоновый трекер, поэтому Steam-параметры не нужны вообще.
-    // Возвращает очищенное значение (может быть пустым — это значит «без параметров»).
     // Определяем кодировку localconfig.vdf. Файл Steam часто НЕ utf-8 (ANSI/cp1251).
     // Читать его как UTF-8 и записывать обратно в UTF-8 нельзя: русский текст
     // перекодируется, файл раздувается и Steam его ломает.
@@ -1692,32 +1687,6 @@ public class MainForm : Form
         }
 
         return changed ? sb.ToString() : text;
-    }
-
-    private string MergeLaunchOptions(string existingRaw, string batPath)
-    {
-        string unescaped = UnescapeVdfString(existingRaw).Trim();
-
-        // Убираем все «cmd /c ""...Shuffle.bat" & » — включая ссылки на уже удалённый
-        // RadioMusic\Shuffle.bat. Именно из-за такой ссылки игра не стартовала,
-        // а Steam показывал ошибку при нажатии «СТАРТ VTOL VR».
-        string cleaned = Regex.Replace(
-            unescaped,
-            @"cmd\s+/c\s+""[^""]*Shuffle\.bat"".{0,8}?\s*&\s*",
-            "",
-            RegexOptions.IgnoreCase);
-
-        // На всякий случай: любое одиночное упоминание нашего bat тоже убираем.
-        cleaned = Regex.Replace(cleaned, @"""?""[^""]*Shuffle\.bat""?""", "", RegexOptions.IgnoreCase);
-
-        cleaned = cleaned.Trim();
-        while (cleaned.StartsWith("&")) cleaned = cleaned.Substring(1).Trim();
-        cleaned = cleaned.Trim('"').Trim();
-
-        // Если остался только огрызок "%command%" без параметров — трактуем как «пусто».
-        if (cleaned.Equals("%command%", StringComparison.OrdinalIgnoreCase)) cleaned = "";
-
-        return cleaned;
     }
 
     private static void CreateVersionedBackup(string vdfPath)
@@ -1783,144 +1752,11 @@ public class MainForm : Form
         catch (Exception ex) { AppLogger.Error("STEAM", "RepairSteamConfig", ex); }
     }
 
-    private void ConfigureSteam(string batPath)
-    {
-        // Диагностические режимы не должны ни закрывать Steam, ни править его конфиги.
-        if (diagnosticMode) return;
-
-        string steamPath = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", "") as string;
-        if (steamPath == null) steamPath = "";
-        steamPath = steamPath.Replace('/', '\\');
-        if (string.IsNullOrEmpty(steamPath) || !Directory.Exists(Path.Combine(steamPath, "userdata"))) return;
-
-        string[] vdfFiles = Directory.GetFiles(Path.Combine(steamPath, "userdata"), "localconfig.vdf", SearchOption.AllDirectories);
-
-        bool needsUpdate = false;
-        foreach (string vdf in vdfFiles)
-        {
-            System.Text.Encoding enc = DetectVdfEncoding(vdf);
-            string text = CleanVdfCorruption(File.ReadAllText(vdf, enc));
-            int bStart, bEnd;
-            if (FindVdfBlockBounds(text, "667970", out bStart, out bEnd))
-            {
-                string block = text.Substring(bStart, bEnd - bStart + 1);
-                Match mLo = Regex.Match(block, "\"LaunchOptions\"\\s+\"((?:\\\\.|[^\"\\\\])*)\"");
-                string curLo = mLo.Success ? mLo.Groups[1].Value : "";
-                if (mLo.Success)
-                {
-                    string cleanedNow = MergeLaunchOptions(curLo, batPath);
-                    // Нужно обновить, если в параметрах остались наши вставки
-                    // (в т.ч. ссылка на удалённый RadioMusic\Shuffle.bat) или лишние кавычки.
-                    string curUn = UnescapeVdfString(curLo).Trim();
-                    if (!string.Equals(cleanedNow, curUn, StringComparison.Ordinal))
-                    {
-                        needsUpdate = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!needsUpdate) return;
-
-        DialogResult confirm = DialogResult.No;
-        try
-        {
-            this.Invoke(new Action(delegate {
-                confirm = MessageBox.Show(this,
-                    "Добавить параметры автозапуска VTOL QoL к игре VTOL VR в Steam?\nВаши текущие параметры запуска будут сохранены.\n\nПеред этим Steam нужно закрыть вручную (меню Steam → Выход). Программа не закрывает и не перезапускает Steam, чтобы не повредить его настройки.",
-                    "Настройка интеграции со Steam", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            }));
-        }
-        catch { return; }
-        if (confirm != DialogResult.Yes) return;
-
-        // БЕЗОПАСНО: никогда не закрываем и не перезапускаем Steam.
-        // Раньше приложение вызывало steam://exit и затем запускало steam.exe — из-за этого
-        // у пользователей ломался Steam («путь к разделу Steam в реестре недоступен для записи»):
-        // оставались steamwebhelper, державшие блокировки, а новый steam.exe стартовал поверх них.
-        // Плюс правка конфига работающего Steam бесполезна — Steam перезапишет её при выходе.
-        int steamRunning;
-        Process[] steamProcs = Process.GetProcessesByName("steam");
-        steamRunning = steamProcs.Length;
-        foreach (Process sp in steamProcs) sp.Dispose();
-
-        if (steamRunning > 0)
-        {
-            try
-            {
-                this.Invoke(new Action(delegate {
-                    MessageBox.Show(this,
-                        "Steam сейчас запущен.\n\nПолностью закройте Steam (меню Steam → Выход), затем нажмите кнопку ещё раз — изменения применятся.\n\nSteam не закрывается автоматически, чтобы не повредить его настройки и реестр.",
-                        "Нужно закрыть Steam вручную", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }));
-            }
-            catch { }
-            UpdateStatus("Закройте Steam вручную и повторите.", 0);
-            return;
-        }
-
-        foreach (string vdf in vdfFiles)
-        {
-            string text;
-            try { text = CleanVdfCorruption(File.ReadAllText(vdf, DetectVdfEncoding(vdf))); }
-            catch (Exception exR) { AppLogger.Error("STEAM", "Чтение VDF пропущено: " + vdf, exR); continue; }
-
-            int startIdx, endIdx;
-            if (!FindVdfBlockBounds(text, "667970", out startIdx, out endIdx)) continue;
-
-            string appBlock = text.Substring(startIdx, endIdx - startIdx + 1);
-            Match mLo = Regex.Match(appBlock, "\"LaunchOptions\"\\s+\"((?:\\\\.|[^\"\\\\])*)\"");
-            string curLo = mLo.Success ? mLo.Groups[1].Value : "";
-            string merged = MergeLaunchOptions(curLo, batPath);
-            if (merged == null) continue;
-
-            string escapedNew = EscapeVdfString(merged);
-
-            if (merged.Length == 0)
-            {
-                // Наших параметров быть не должно. Если строка есть — удаляем её целиком
-                // (именно она с битой ссылкой на удалённый Shuffle.bat ломала запуск игры).
-                if (!mLo.Success) continue;
-                int lineStart = appBlock.LastIndexOf('\n', Math.Max(0, mLo.Index - 1));
-                if (lineStart < 0) lineStart = mLo.Index;
-                int lineEnd = appBlock.IndexOf('\n', mLo.Index + mLo.Length);
-                if (lineEnd < 0) lineEnd = appBlock.Length;
-                appBlock = appBlock.Substring(0, lineStart) + appBlock.Substring(lineEnd);
-            }
-            else if (mLo.Success)
-            {
-                appBlock = appBlock.Substring(0, mLo.Index) + "\"LaunchOptions\"\t\t\"" + escapedNew + "\"" + appBlock.Substring(mLo.Index + mLo.Length);
-            }
-            else
-            {
-                continue;   // добавлять нам больше нечего
-            }
-            string newText = text.Substring(0, startIdx) + appBlock + text.Substring(endIdx + 1);
-
-            // Санитарная проверка: файл не должен «схлопнуться» и обязан сохранить блок приложения.
-            int chkS, chkE;
-            if (newText.Length < text.Length * 0.5 || !FindVdfBlockBounds(newText, "667970", out chkS, out chkE))
-            {
-                AppLogger.Log("STEAM", "Запись VDF отменена санитарной проверкой: " + vdf);
-                continue;
-            }
-
-            try
-            {
-                CreateVersionedBackup(vdf);
-                WriteVdfAtomic(vdf, newText, DetectVdfEncoding(vdf));
-                AppLogger.Log("STEAM", "Параметры запуска записаны: " + vdf);
-            }
-            catch (Exception exW)
-            {
-                AppLogger.Error("STEAM", "Не удалось обновить VDF: " + vdf, exW);
-            }
-        }
-
-        // Steam не закрывали и не перезапускаем — параметры применятся при следующем запуске
-        // Steam самим пользователем. Так программа физически не может повредить Steam.
-        UpdateStatus("Готово. Параметры применятся при следующем запуске Steam.", 100);
-    }
+    // Здесь был мёртвый ConfigureSteam: диалог «Добавить параметры автозапуска VTOL QoL
+    // к игре VTOL VR в Steam?» и запись своих LaunchOptions. Метод не вызывался ни
+    // разу, обещал ровно то, что политика проекта запрещает (свои параметры запуска
+    // больше не пишем вообще: шафл делает фоновый трекер), и своим именем звал к
+    // вызову, хотя конфиг Steam лечит RepairSteamConfig — уборкой своей прежней порчи.
 
     // =====================================================================
     // === ДОСТУП К РАЗДЕЛУ STEAM В РЕЕСТРЕ =================================
@@ -1931,7 +1767,7 @@ public class MainForm : Form
     // =====================================================================
     private static bool? steamRegistryWritableCache = null;
 
-    private static bool CanWriteSteamRegistry()
+    internal static bool CanWriteSteamRegistry()
     {
         if (steamRegistryWritableCache.HasValue) return steamRegistryWritableCache.Value;
         string err;
@@ -1987,12 +1823,12 @@ public class MainForm : Form
         AppLogger.Log("STEAM", "Запущенный Steam не записал свои данные в реестр (работает "
             + (int)(DateTime.Now - oldest).TotalSeconds + " c, pid в реестре=" + pid + ")");
 
-        DialogResult res = MessageBox.Show(this,
+        bool res = VtolQol.Ui.UiMessageBox.Ask(
             "Steam сейчас запущен, но так и не записал свои данные в реестр — значит, клиент стартовал "
             + "с урезанными правами и сам не работает. Именно поэтому появляется ошибка про раздел Steam в реестре.\n\n"
             + "Закрыть этот Steam и запустить его заново обычным способом?",
-            "Steam запущен неправильно", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-        if (res != DialogResult.Yes) return false;
+            "Steam запущен неправильно");
+        if (!res) return false;
 
         UpdateStatus("Перезапускаю Steam...", 30);
         string[] names = new string[] { "steam", "steamwebhelper", "steamerrorreporter64", "steamerrorreporter", "vrdashboard", "vrmonitor", "vrserver", "vrcompositor" };
@@ -2004,7 +1840,10 @@ public class MainForm : Form
                 p.Dispose();
             }
         }
-        Thread.Sleep(4000);
+        // Пауза с прокачкой очереди диспетчера, а не Thread.Sleep: иначе окно
+        // замирает на 4 секунды (Windows показывает «Не отвечает»), хотя статус
+        // «Перезапускаю Steam...» уже выставлен и должен быть виден.
+        PumpWait(4000);
         AppLogger.Log("STEAM", "Нерабочий Steam закрыт, PID в реестре сброшен");
         return true;
     }
@@ -2012,7 +1851,7 @@ public class MainForm : Form
     // Может ли программа писать в свой каталог настроек. Если нет — процесс
     // запущен с урезанным токеном (песочница, AppContainer, низкий уровень
     // целостности), и это же ограничение унаследует любой запущенный Steam.
-    private static bool CanWriteAppStateFolder()
+    internal static bool CanWriteAppStateFolder()
     {
         try
         {
@@ -2039,7 +1878,7 @@ public class MainForm : Form
         if (!CanWriteAppStateFolder())
         {
             AppLogger.Log("STEAM", "Ограниченный режим: нет записи ни в раздел Steam в реестре, ни в свой каталог настроек");
-            MessageBox.Show(this,
+            VtolQol.Ui.UiMessageBox.Show(this,
                 "Программа запущена с урезанными правами: у процесса нет доступа на запись ни к разделу Steam в реестре, "
                 + "ни к своей папке настроек.\n\n"
                 + "Обычно так бывает, когда VTOL_QoL.exe лежит в папке, из которой Windows запускает программы "
@@ -2050,7 +1889,7 @@ public class MainForm : Form
                 + "и запускайте VTOL_QoL.exe оттуда — права будут в порядке;\n"
                 + "2) или сначала запустите Steam обычным ярлыком, а уже потом нажмите эту кнопку.\n\n"
                 + "Сам раздел реестра при этом не испорчен: игре и клиенту Steam ничего не грозит.",
-                "Ограниченный режим", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                "Ограниченный режим", false);
             return false;
         }
 
@@ -2061,10 +1900,10 @@ public class MainForm : Form
             if (steamKeyProbe == null)
             {
                 AppLogger.Log("STEAM", "Раздел HKCU\\Software\\Valve\\Steam отсутствует: Steam не установлен");
-                MessageBox.Show(this,
+                VtolQol.Ui.UiMessageBox.Show(this,
                     "В реестре нет раздела Steam (HKCU\\Software\\Valve\\Steam) — клиент Steam не установлен или ещё ни разу не запускался.\n\n"
                     + "Установите Steam и один раз запустите его обычным ярлыком — после этого кнопка СТАРТ VTOL VR заработает.",
-                    "Steam не найден", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    "Steam не найден", false);
                 return false;
             }
         }
@@ -2072,25 +1911,30 @@ public class MainForm : Form
         // Случай 3: права раздела Steam действительно испорчены (запреты,
         // снятое наследование). Предлагаем восстановить.
         AppLogger.Log("STEAM", "Раздел Steam в реестре защищён от записи, предлагаю восстановление прав");
-        DialogResult fix = MessageBox.Show(this,
+        bool fix = VtolQol.Ui.UiMessageBox.Ask(
             "Раздел Steam в реестре защищён от записи — из-за этого Steam при запуске показывает ошибку.\n\n"
             + "Восстановить стандартные права на раздел HKCU\\Software\\Valve\\Steam?\n"
             + "Потребуется подтверждение администратора (UAC). Настройки и значения Steam не меняются.",
-            "Права на раздел Steam", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (fix != DialogResult.Yes) return false;
+            "Права на раздел Steam");
+        if (!fix) return false;
 
         UpdateStatus("Восстанавливаю права на раздел Steam в реестре...", 30);
         string reportPath = Path.Combine(Path.GetTempPath(), "VTOL_QoL_steam_acl.txt");
         try { if (File.Exists(reportPath)) File.Delete(reportPath); } catch { }
         try
         {
-            ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, "--fix-steam-acl \"" + reportPath + "\"");
+            ProcessStartInfo psi = new ProcessStartInfo(ExePath(), "--fix-steam-acl \"" + reportPath + "\"");
             psi.Verb = "runas";
             psi.UseShellExecute = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
             using (Process fixProc = Process.Start(psi))
             {
-                if (fixProc != null) fixProc.WaitForExit(60000);
+                // WaitForExit блокировал UI-поток до 60 с, пока человек ищет кнопку
+                // в диалоге UAC. Ждём с прокачкой очереди: таймаут тот же, окно живое.
+                if (fixProc != null)
+                {
+                    for (int i = 0; i < 600 && !fixProc.HasExited; i++) PumpWait(100);
+                }
             }
         }
         catch (Exception exFix)
@@ -2110,13 +1954,13 @@ public class MainForm : Form
         AppLogger.Log("STEAM", "Восстановить права на раздел Steam не удалось: " + errNow);
         string report = "";
         try { if (File.Exists(reportPath)) report = File.ReadAllText(reportPath).Trim(); } catch { }
-        MessageBox.Show(this,
+        VtolQol.Ui.UiMessageBox.Show(this,
             "Не удалось восстановить права на раздел Steam в реестре.\n\n"
             + (errNow ?? "")
             + (string.IsNullOrEmpty(report) ? "" : "\n\n" + report)
             + "\n\nЧто можно сделать вручную: запустите Steam обычным ярлыком (тогда кнопка работает с уже "
             + "запущенным клиентом) или запустите VTOL QoL другим способом — не из песочницы и не от администратора.",
-            "Не удалось исправить", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            "Не удалось исправить", false);
         return false;
     }
 
@@ -2208,211 +2052,95 @@ public class MainForm : Form
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
 
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    // SetForegroundWindow здесь не объявляем: подъём окна второго экземпляра делает
+    // AppBootstrap (свой P/Invoke), а мёртвый импорт создавал ложное впечатление,
+    // что главное окно тоже поднимает чужие окна на передний план.
 
-    [STAThread]
-    static void Main(string[] args)
+    // =====================================================================
+    // Индикаторы Discord и Steam: клик по подписи делает то же, что раньше
+    // делал обработчик в конструкторе WinForms-окна.
+    // =====================================================================
+    private void OnDiscordIndicatorClick()
     {
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (s, e) =>
-        {
-            try { File.WriteAllText("crash_last.log", e.Exception.ToString()); } catch { }
-        };
-        AppDomain.CurrentDomain.UnhandledException += (s, e) =>
-        {
-            try { File.WriteAllText("crash_last.log", e.ExceptionObject.ToString()); } catch { }
-        };
-        bool isShuffleMode = (args != null && args.Length >= 1 && args[0] == "--shuffle");
-        if (args != null && args.Length >= 1 && args[0] == "--perf-test")
-            DebriefRadarForm.PerfTestActive = true;
-        if (args != null && args.Length >= 3 && args[0] == "--dump-replay")
-        {
-            // Загружает реплей и пишет диагностический отчёт: удобно проверять
-            // разбор сторон (союз/враг) без запуска окна.
-            diagnosticMode = true;
-            string rpPilot = args.Length >= 4 ? args[3] : "";
-            try { DebriefEngine.DumpReplay(args[1], rpPilot, args[2]); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 3 && args[0] == "--scenario-text")
-        {
-            diagnosticMode = true;
-            try { DebriefEngine.ScenarioToText(args[1], args[2]); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 2 && args[0] == "--find-type")
-        {
-            diagnosticMode = true;
-            string ftOut = args.Length >= 3 ? args[2] : (args[1].Replace(" ", "_") + ".types.txt");
-            try { DebriefEngine.FindGameTypes(args[1], ftOut); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 2 && args[0] == "--livery-fix")
-        {
-            diagnosticMode = true;
-            string lp;
-            try { LiveryManagerForm.RunAutoFix(args[1], out lp); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 4 && args[0] == "--test-teams")
-        {
-            diagnosticMode = true;
-            string tp = args.Length >= 5 ? args[4] : "";
-            try { DebriefEngine.TestScenarioTeams(args[1], args[2], tp, args[3]); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 3 && args[0] == "--prefab-teams")
-        {
-            diagnosticMode = true;
-            try { DebriefEngine.ScanAssetForPrefabTeams(args[1], args[2]); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 4 && args[0] == "--hexdump")
-        {
-            diagnosticMode = true;
-            long off = 0;
-            int len = 512;
-            try { off = Convert.ToInt64(args[2], 16); } catch { }
-            if (args.Length >= 4) { try { len = Convert.ToInt32(args[3]); } catch { } }
-            string ho = args.Length >= 5 ? args[4] : "hexdump.txt";
-            try { DebriefEngine.HexDump(args[1], off, len, ho); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 3 && args[0] == "--grep-file")
-        {
-            diagnosticMode = true;
-            string go = args.Length >= 4 ? args[3] : (args[1] + ".find.txt");
-            try { DebriefEngine.FindInFile(args[1], args[2], go); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 3 && args[0] == "--scenario-teams")
-        {
-            diagnosticMode = true;
-            try { DebriefEngine.DumpScenarioTeams(args[1], args[2]); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 2 && args[0] == "--il-dump")
-        {
-            diagnosticMode = true;
-            string ilOut = args.Length >= 3 ? args[2] : (args[1] + ".il.txt");
-            try { DebriefEngine.DumpTypeIL(args[1], ilOut); } catch { }
-            return;
-        }
-        if (args != null && args.Length >= 2 && args[0] == "--dump-vtr")
-        {
-            diagnosticMode = true;
-            string dumpOut = args.Length >= 3 ? args[2] : (args[1] + ".structure.txt");
-            string dumpPilot = args.Length >= 4 ? args[3] : "";
-            try { DebriefEngine.DumpNativeStructure(args[1], dumpOut, dumpPilot); } catch { }
-            return;
-        }
-        // Восстановление прав на раздел Steam в реестре (запускается с runas из
-        // основной программы, когда раздел защищён от записи). Отчёт — в файл,
-        // потому что окно консоли у winexe нет.
-        if (args != null && args.Length >= 1 && args[0] == "--fix-steam-acl")
-        {
-            diagnosticMode = true;
-            string aclReport;
-            bool aclOk = SteamRegistryRepair.Repair(out aclReport);
-            string aclOut = (args.Length >= 2 && !string.IsNullOrEmpty(args[1]))
-                ? args[1]
-                : Path.Combine(Path.GetTempPath(), "VTOL_QoL_steam_acl.txt");
-            try { File.WriteAllText(aclOut, (aclOk ? "OK" : "FAIL") + Environment.NewLine + aclReport, Encoding.UTF8); } catch { }
-            return;
-        }
+        // Интеграция выключена — индикатор только показывает состояние («● Discord:
+        // выключен», курсор-стрелка). Без этой проверки клик по серой надписи запускал
+        // клиент Discord через Discord\Update.exe, то есть выключенная функция работала.
+        if (!optDiscord) return;
 
-        if (args != null && args.Length >= 1 && args[0] == "--perf-test")
-            diagnosticMode = true;
-        if (!isShuffleMode)
-            AppLogger.InitSession();
-
-        AppLogger.Log("CORE", "Запуск приложения. Аргументы: " + (args != null ? string.Join(" ", args) : "нет"));
-        // Сразу фиксируем в логе, в каком контексте работает программа: от этого
-        // зависит, можно ли запускать Steam (см. PrepareSafeSteamLaunch).
-        AppLogger.Log("CORE", "Проверка доступа: раздел Steam в реестре — запись "
-            + (CanWriteSteamRegistry() ? "разрешена" : "ЗАПРЕЩЕНА")
-            + ", каталог настроек — запись " + (CanWriteAppStateFolder() ? "разрешена" : "ЗАПРЕЩЕНА"));
-
-        if (isShuffleMode)
+        if (tracker.IsDiscordAccessDenied)
         {
-            string dir = args.Length >= 2 ? args[1] : "";
-            if (!string.IsNullOrEmpty(dir))
+            if (VtolQol.Ui.UiMessageBox.Ask("Discord запущен от имени администратора.\nПерезапустить VTOL QoL с правами администратора для подключения?", "Требуются права администратора"))
             {
-                DateTime deadline = DateTime.UtcNow.AddSeconds(40);
-                while (DateTime.UtcNow < deadline)
+                try
                 {
-                    if (!MusicShuffler.IsGameRunning()) break;
-                    Thread.Sleep(500);
+                    ProcessStartInfo psi = new ProcessStartInfo(ExePath());
+                    psi.Verb = "runas";
+                    psi.UseShellExecute = true;
+                    Process.Start(psi);
+                    Environment.Exit(0);
                 }
-                bool smart = SettingsManagerSafeGetShuffleFlag();
-                MusicShuffler.ShuffleNow(dir, smart);
+                catch { }
             }
-
-            bool createdNewBg;
-            using (Mutex bgMutex = new Mutex(true, @"Local\VTOL_QoL_Tracker_SingleInstance", out createdNewBg))
+        }
+        else if (Process.GetProcessesByName("Discord").Length == 0)
+        {
+            try
             {
-                if (createdNewBg)
+                string dcUpd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Discord\Update.exe");
+                if (File.Exists(dcUpd))
                 {
-                    SettingsManager.Load();
-                    GameTracker bgTracker = new GameTracker();
-                    bgTracker.DiscordEnabled = SettingsManager.GetBool("Discord", true);
-                    bgTracker.DuckingEnabled = SettingsManager.GetBool("Ducking", true);
-                    bgTracker.AudioSwitchEnabled = SettingsManager.GetBool("AudioSwitch", true);
-                    bgTracker.DiagnosticsEnabled = SettingsManager.GetBool("DiagnosticsEnabled", false);
-                    bgTracker.Start();
-
-                    DateTime startWait = DateTime.UtcNow.AddSeconds(30);
-                    while (DateTime.UtcNow < startWait && !MusicShuffler.IsGameRunning())
-                    {
-                        if (FindWindow(null, "VTOL QoL") != IntPtr.Zero) return;
-                        Thread.Sleep(500);
-                    }
-
-                    while (MusicShuffler.IsGameRunning())
-                    {
-                        if (FindWindow(null, "VTOL QoL") != IntPtr.Zero) return;
-                        Thread.Sleep(2000);
-                    }
-
-                    Thread.Sleep(2500);
-                }
-                else
-                {
-                    AppLogger.Log("CORE", "Трекер VTOL_QoL уже активен, фоновый дубль пропущен.");
+                    lblIndDiscord.Text = "● Discord: запуск...";
+                    lblIndDiscord.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
+                    Process.Start(dcUpd, "--processStart Discord.exe");
                 }
             }
-            return;
-        }
-
-        bool createdNewMain;
-        using (Mutex mainMutex = new Mutex(true, @"Local\VTOL_QoL_MainUI_SingleInstance", out createdNewMain))
-        {
-            if (!createdNewMain)
-            {
-                IntPtr existingHwnd = FindWindow(null, "VTOL QoL");
-                if (existingHwnd != IntPtr.Zero)
-                {
-                    ShowWindowAsync(existingHwnd, 9); // SW_RESTORE
-                    SetForegroundWindow(existingHwnd);
-                }
-                return;
-            }
-
-            bool createdNewTracker;
-            using (Mutex trackerMutex = new Mutex(true, @"Local\VTOL_QoL_Tracker_SingleInstance", out createdNewTracker))
-            {
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                SettingsManager.Load();
-                Application.Run(new MainForm());
-            }
+            catch { }
         }
     }
 
-    private static bool SettingsManagerSafeGetShuffleFlag()
+    private void OnSteamIndicatorClick()
     {
-        try { SettingsManager.Load(); return SettingsManager.GetBool("Shuffle", true); } catch { return true; }
+        RefreshStatusIndicators();
+        if (IsSteamRunning())
+        {
+            // Steam работает, но подпись «● Steam: настроить автозапуск ⚙» обещает действие;
+            // раньше клик лишь обновлял индикатор, то есть обещание не выполнялось никогда.
+            // Автозапуск пишет SilentSync — если Shuffle.bat нет ни рядом с exe, ни в AppData,
+            // повторяем тихую синхронизацию в фоне (UI-поток не блокируем).
+            string batNearExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Shuffle.bat");
+            string batFallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTOL_QoL", "Shuffle.bat");
+            if (!File.Exists(batNearExe) && !File.Exists(batFallback))
+            {
+                UpdateStatus("Настраиваю автозапуск...", 30);
+                ThreadPool.QueueUserWorkItem(delegate { SilentSync(false); });
+            }
+            return;   // Steam уже работает — просто обновили индикатор
+        }
+
+        // Запускать Steam из админского процесса нельзя: Steam унаследует
+        // повышенные права и потеряет доступ к своему разделу реестра.
+        if (IsRunningAsAdmin())
+        {
+            VtolQol.Ui.UiMessageBox.Show(this,
+                "VTOL QoL запущен от имени администратора.\n\nЗапустите Steam вручную обычным ярлыком (меню «Пуск»). Если запустить его из программы с правами администратора, Steam теряет доступ к своим настройкам и реестру.",
+                "Запустите Steam вручную", false);
+            return;
+        }
+
+        // Обычный режим: запускаем Steam так же, как ярлык — через оболочку Windows.
+        // Но только если процесс вообще имеет право писать в раздел Steam.
+        if (!CanWriteSteamRegistry() && !PrepareSafeSteamLaunch()) return;
+
+        try
+        {
+            lblIndSteam.Text = "● Steam: запуск клиента...";
+            lblIndSteam.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
+            Process.Start(new ProcessStartInfo("steam://open/main") { UseShellExecute = true });
+        }
+        catch
+        {
+            lblIndSteam.Text = "● Steam: запустите вручную ⚙";
+            lblIndSteam.Foreground = VtolQol.Ui.UiTheme.B(Color.FromRgb(255, 215, 0));
+        }
     }
 }
-
