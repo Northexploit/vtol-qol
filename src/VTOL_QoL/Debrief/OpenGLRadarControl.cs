@@ -486,6 +486,49 @@ public class OpenGLRadarControl : Control
         double ndcY = (y2 * f) / (-z2);
         return new PointF((float)((ndcX + 1.0) * 0.5 * w), (float)((1.0 - ndcY) * 0.5 * h));
     }
+    // Высота точки, на которую смотрит камера. Обычно это рельеф под центром (+1,2 км
+    // в матрице вида). В режиме слежения («как в GTA») камера берёт высоту самого юнита,
+    // иначе высокий самолёт уходил к верхнему краю кадра. База = высота - 1,2 км,
+    // потому что 1,2 км прибавляются ниже и в матрице, и в проекции подписей.
+    public Func<double> GetCamAltM;
+    private double ResolveCamBaseKm(DebriefSession s, double cx, double cy)
+    {
+        double a = GetCamAltM != null ? GetCamAltM() : double.NaN;
+        if (!double.IsNaN(a) && !double.IsInfinity(a)) return a * 0.001 - 1.2;
+        return s != null ? s.GetGroundAltitudeAt(cx * 1000.0, cy * 1000.0) * 0.001 : 0.0;
+    }
+    // Выбор юнита кликом: тот же расчёт проекции, что и в кадре (камера берётся из
+    // тех же делегатов), поэтому попадание совпадает с тем, что нарисовано.
+    // Возвращает ближайший к точке клика юнит в пределах radiusPx или null.
+    public DebriefEntity PickEntityAt(int mx, int my, float radiusPx)
+    {
+        DebriefSession s = GetSession != null ? GetSession() : null;
+        if (s == null || s.Entities == null || this.Width <= 4 || this.Height <= 4) return null;
+        double cx = GetCamX != null ? GetCamX() * 0.001 : 0.0;
+        double cy = GetCamY != null ? GetCamY() * 0.001 : 0.0;
+        double distKm = GetCamDist != null ? GetCamDist() : 45.0;
+        double yaw = GetYaw != null ? GetYaw() : 35.0;
+        double pitch = GetPitch != null ? GetPitch() : 35.0;
+        double curT = GetCurrentTime != null ? GetCurrentTime() : 0.0;
+        bool showAllies = GetShowAllies == null || GetShowAllies();
+        double groundCamAlt = ResolveCamBaseKm(s, cx, cy);
+        DebriefEntity best = null;
+        double bestD = radiusPx;
+        foreach (DebriefEntity ent in s.Entities)
+        {
+            if (!showAllies && !ent.IsPlayer && ent.Coalition == "Allies") continue;
+            DebriefSample st = ent.GetStateAt(curT);
+            if (st == null) continue;
+            double alt = ent.Type == "Ground" ? Math.Max(st.Alt, s.GetGroundAltitudeAt(st.X, st.Y)) : st.Alt;
+            PointF p = Project3DToScreen(st.X, st.Y, alt, cx, cy, groundCamAlt, distKm, yaw, pitch, this.Width, this.Height);
+            if (p.X < -5000f) continue;
+            double d = Math.Sqrt((p.X - mx) * (p.X - mx) + (p.Y - my) * (p.Y - my));
+            // Ракеты мелкие и многочисленные: при равной дальности предпочитаем технику.
+            if (ent.Type == "Missile") d += 4.0;
+            if (d < bestD) { bestD = d; best = ent; }
+        }
+        return best;
+    }
     // Плотность боевых событий поверх рельефа. Это не декоративная заглушка:
     // клетки считаются по WorldX/WorldY тех же TacticalEvent, что использует
     // 2D-теплокарта, и рисуются полупрозрачными GL-квадратами на уровне моря.
@@ -580,18 +623,28 @@ public class OpenGLRadarControl : Control
         glLineWidth(1.0f);
         glColor4ub(196, 226, 244, (byte)alpha);
         glBegin(GL_LINES);
+        // Решётка привязана к МИРОВЫМ ячейкам (кратным cell), а не к центру камеры:
+        // раньше она строилась от cx/cy и ехала вместе с камерой, поэтому штрихи
+        // «висели» на экране и не стояли на карте. Теперь при сдвиге камеры штрихи
+        // остаются на своих местах, а у края появляются новые ячейки.
+        long i0 = (long)Math.Floor((cx - span * 0.5) / cell);
+        long j0 = (long)Math.Floor((cy - span * 0.5) / cell);
         for (int j = 0; j < n; j++)
         {
             for (int i = 0; i < n; i++)
             {
-                double h1 = Hash01(i * 73 + j * 149);
-                double h2 = Hash01(i * 31 + j * 197 + 7);
+                int wi = (int)(i0 + i), wj = (int)(j0 + j);
+                double h1 = Hash01(wi * 73 + wj * 149);
+                double h2 = Hash01(wi * 31 + wj * 197 + 7);
                 // Снос с заворачиванием в собственную ячейку: штрихи текут по ветру,
                 // но решётка не расползается и не оставляет «дыр».
                 double drift = (curT * speedKm + h1 * cell) % cell - cell * 0.5;
-                double ax = cx - span * 0.5 + (i + 0.5) * cell + wx * drift;
-                double ay = cy - span * 0.5 + (j + 0.5) * cell + wy * drift;
-                double alt = 0.18 + h2 * 1.5;
+                double ax = (wi + 0.5) * cell + wx * drift;
+                double ay = (wj + 0.5) * cell + wy * drift;
+                // Высота отсчитывается от рельефа под штрихом, а не от уровня моря:
+                // над горами штрихи раньше уходили под землю.
+                double groundKm = s.GetGroundAltitudeAt(ax * 1000.0, ay * 1000.0) * 0.001;
+                double alt = groundKm + 0.18 + h2 * 1.5;
                 glVertex3d(ax, alt, -ay);
                 glVertex3d(ax + wx * streakLen, alt, -(ay + wy * streakLen));
                 WeatherStrokes++;
@@ -680,7 +733,7 @@ public class OpenGLRadarControl : Control
         double pitch = GetPitch != null ? GetPitch() : 35.0;
         double roll = GetRoll != null ? GetRoll() : 0.0;
         DebriefSession s = GetSession != null ? GetSession() : null;
-        double groundCamAlt = (s != null) ? s.GetGroundAltitudeAt(cx * 1000.0, cy * 1000.0) * 0.001 : 0.0;
+        double groundCamAlt = ResolveCamBaseKm(s, cx, cy);
         glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
         glTranslated(0.0, 0.0, -distKm);
@@ -2038,7 +2091,7 @@ public class OpenGLRadarControl : Control
                     pIdx++;
                     if (poi.RadiusMeters < 0 && curT > -poi.RadiusMeters) continue;
                     if (!showAllies && poi.Coalition == "Allies" && poi.Kind != "Base") continue;
-                    if (poi.Kind == "Bullseye" || (poi.Kind == "SAM" && distKm < 75.0))
+                    if (poi.Kind == "Bullseye" || (poi.Kind == "SAM" && distKm < 75.0 && !poi.HasEntity))
                     {
                         double pz = s.GetGroundAltitudeAt(poi.X, poi.Y);
                         PointF pSp = Project3DToScreen(poi.X, poi.Y, pz, cx, cy, groundCamAlt, distKm, yaw, pitch, w, h);

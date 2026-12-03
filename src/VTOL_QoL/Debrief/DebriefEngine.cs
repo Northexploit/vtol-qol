@@ -144,6 +144,22 @@ public static class DebriefEngine
             counts[baseName] = n;
             ent.DisplayName = n > 1 ? baseName + " #" + n.ToString(CultureInfo.InvariantCulture) : baseName;
         }
+
+        // ЗРК-маркеры строятся из тех же наземных юнитов (та же точка, то же имя), и на
+        // карте у юнита и маркера получались две одинаковые подписи друг на друге.
+        // Помечаем такие маркеры: подпись остаётся только у плашки юнита.
+        if (s.MapMarkers == null) return;
+        foreach (MapPoiMarker poi in s.MapMarkers)
+        {
+            if (poi == null || poi.Kind != "SAM") continue;
+            foreach (DebriefEntity ge in s.Entities)
+            {
+                if (ge.Type != "Ground" || ge.Track.Count == 0) continue;
+                if (!string.Equals(ge.Name, poi.Label, StringComparison.OrdinalIgnoreCase)) continue;
+                DebriefSample gs = ge.Track[0];
+                if (Math.Abs(gs.X - poi.X) < 300.0 && Math.Abs(gs.Y - poi.Y) < 300.0) { poi.HasEntity = true; break; }
+            }
+        }
     }
 
     // Сессия считается осмысленной, только если в ней есть хотя бы один юнит:
@@ -4422,7 +4438,15 @@ public static class DebriefEngine
 
         if (s.PlayerMaxG >= 9.0)
         {
-            DebriefSample at = player.GetStateAt(s.PlayerMaxGTime);
+            // Пик G может прийти из другого вылета (респавн): у первого борта в это время
+            // состояния нет, и событие получало координаты (0, 0) и высоту 0 м.
+            DebriefSample at = null;
+            foreach (DebriefEntity pe in s.Entities)
+            {
+                if (!pe.IsPlayer) continue;
+                at = pe.GetStateAt(s.PlayerMaxGTime);
+                if (at != null) break;
+            }
             TacticalEvent ev = new TacticalEvent
             {
                 Time = s.PlayerMaxGTime,

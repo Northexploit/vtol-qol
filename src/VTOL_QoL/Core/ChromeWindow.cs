@@ -159,14 +159,11 @@ namespace VtolQol.Ui
             if (msg != WM_GETMINMAXINFO) return IntPtr.Zero;
             try
             {
-                // Рабочая область ТОГО монитора, на котором стоит окно. Раньше
-                // здесь брался SystemParameters.WorkArea — а это всегда рабочая
-                // область ПЕРВИЧНОГО монитора. На втором мониторе (у машины их
-                // два, правый отдан под тесты) разворот «прыгал» на главный
-                // экран и подрезался под его размер.
+                // Рабочая область ТОГО монитора, на котором стоит окно (а не
+                // первичного, как даёт SystemParameters.WorkArea).
                 IntPtr mon = IntPtr.Zero;
                 bool fromMonitor = false;
-                int left = 0, top = 0, right = 0, bottom = 0;
+                int posX = 0, posY = 0, sizeX = 0, sizeY = 0;
                 if (hwnd != IntPtr.Zero)
                 {
                     mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -179,9 +176,19 @@ namespace VtolQol.Ui
                     {
                         // GetMonitorInfo отдаёт физические пиксели, поэтому
                         // пересчёт DIP→пиксель здесь не нужен.
-                        left = mi.rcWork.Left; top = mi.rcWork.Top;
-                        right = mi.rcWork.Right; bottom = mi.rcWork.Bottom;
-                        fromMonitor = right > left && bottom > top;
+                        //
+                        // ВАЖНО: ptMaxPosition — это СМЕЩЕНИЕ рабочей области
+                        // ОТНОСИТЕЛЬНО монитора, а НЕ абсолютная экранная
+                        // координата. Раньше сюда писался абсолютный rcWork.Left
+                        // (на втором мониторе = 1920): система трактовала его
+                        // как «отступ от начала монитора», и окно уезжало на
+                        // 1920+1920=3840 — за край виртуального экрана, то есть
+                        // визуально «пропадало». Подтверждено Win32-пробой.
+                        posX = mi.rcWork.Left - mi.rcMonitor.Left;
+                        posY = mi.rcWork.Top - mi.rcMonitor.Top;
+                        sizeX = mi.rcWork.Right - mi.rcWork.Left;
+                        sizeY = mi.rcWork.Bottom - mi.rcWork.Top;
+                        fromMonitor = sizeX > 0 && sizeY > 0;
                     }
                 }
 
@@ -189,23 +196,25 @@ namespace VtolQol.Ui
                 {
                     // Запасной путь (окно ещё без HWND): как раньше — рабочая
                     // область первичного монитора с пересчётом DIP→пиксель.
+                    // WorkArea.Left/Top здесь уже относительны (от начала
+                    // первичного экрана), поэтому это корректный ptMaxPosition.
                     Rect work = SystemParameters.WorkArea;
                     double k = 1.0;
                     PresentationSource src = PresentationSource.FromVisual(this);
                     if (src != null && src.CompositionTarget != null) k = src.CompositionTarget.TransformToDevice.M11;
-                    left = (int)Math.Round(work.Left * k);
-                    top = (int)Math.Round(work.Top * k);
-                    right = left + (int)Math.Round(work.Width * k);
-                    bottom = top + (int)Math.Round(work.Height * k);
+                    posX = (int)Math.Round(work.Left * k);
+                    posY = (int)Math.Round(work.Top * k);
+                    sizeX = (int)Math.Round(work.Width * k);
+                    sizeY = (int)Math.Round(work.Height * k);
                 }
 
                 MINMAX_INFO mmi = (MINMAX_INFO)Marshal.PtrToStructure(lParam, typeof(MINMAX_INFO));
-                mmi.ptMaxPosition.X = left;
-                mmi.ptMaxPosition.Y = top;
-                mmi.ptMaxSize.X = right - left;
-                mmi.ptMaxSize.Y = bottom - top;
-                mmi.ptMaxTrackSize.X = mmi.ptMaxSize.X;
-                mmi.ptMaxTrackSize.Y = mmi.ptMaxSize.Y;
+                mmi.ptMaxPosition.X = posX;
+                mmi.ptMaxPosition.Y = posY;
+                mmi.ptMaxSize.X = sizeX;
+                mmi.ptMaxSize.Y = sizeY;
+                mmi.ptMaxTrackSize.X = sizeX;
+                mmi.ptMaxTrackSize.Y = sizeY;
                 Marshal.StructureToPtr(mmi, lParam, true);
                 handled = true;
             }

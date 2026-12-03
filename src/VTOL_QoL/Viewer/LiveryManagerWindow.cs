@@ -27,11 +27,50 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
 {
     // Строка списка: в WinForms цвет и префикс «✔ » задавались в DrawItem,
     // здесь это обычный объект и шаблон строки.
-    public class LiveryRow
+    //
+    // INotifyPropertyChanged нужен не для красоты: строка меняется ПОСЛЕ скачивания
+    // («✔ … [УСТАНОВЛЕНО]»). Раньше её подменяли в Items[selIdx] новым/тем же
+    // объектом — WPF пересоздаёт контейнер, ListBox теряет выделение, и
+    // SelectionChanged вызывает UpdatePreview() уже без выбранного элемента:
+    // карточка «ПРЕВЬЮ» очищалась, а строка выглядела «пропавшей». С уведомлениями
+    // достаточно изменить поля существующей строки — выделение и превью остаются.
+    public class LiveryRow : System.ComponentModel.INotifyPropertyChanged
     {
-        public string Text { get; set; }
-        public bool Installed { get; set; }
-        public override string ToString() { return Text ?? ""; }
+        private string text = "";
+        private bool installed;
+
+        public string Text
+        {
+            get { return text; }
+            set
+            {
+                string next = value ?? "";
+                if (text == next) return;
+                text = next;
+                OnPropertyChanged("Text");
+            }
+        }
+
+        public bool Installed
+        {
+            get { return installed; }
+            set
+            {
+                if (installed == value) return;
+                installed = value;
+                OnPropertyChanged("Installed");
+            }
+        }
+
+        public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+
+        private void OnPropertyChanged(string name)
+        {
+            System.ComponentModel.PropertyChangedEventHandler handler = PropertyChanged;
+            if (handler != null) handler(this, new System.ComponentModel.PropertyChangedEventArgs(name));
+        }
+
+        public override string ToString() { return text; }
     }
 
     private string gameRoot;
@@ -167,7 +206,9 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         btnPrevPage.Click += delegate { if (catalogPage > 1) { catalogPage--; SearchCatalogAsync(); } };
         root.Children.Add(btnPrevPage);
 
-        lblPage = MakeLabel("Стр. 1", VtolQol.Ui.UiTheme.AccentBrush, 60, 18);
+        // Подпись страницы — в стилистике программы: «волна» (как волна целей),
+        // а не канцелярское «Стр. 1». Ширина 76 — чтобы «ВОЛНА 12» не обрезалось.
+        lblPage = MakeLabel(PageCaption(1), VtolQol.Ui.UiTheme.AccentBrush, 76, 18);
         root.Children.Add(lblPage);
 
         btnNextPage = MakeButton("След. >", VtolQol.Ui.BtnKind.Ghost, VtolQol.Ui.UiTheme.Cyan, 72, 24);
@@ -203,9 +244,12 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
                 entry.Aircraft = targetPlane;
                 LiveryParser.SaveUserAircraftMapping(entry.FolderPath, entry.Aircraft);
                 int idx = lstLiveries.SelectedIndex;
-                if (idx >= 0 && idx < filteredEntries.Count)
+                if (idx >= 0 && idx < filteredEntries.Count && idx < lstLiveries.Items.Count)
                 {
+                    // Замена строки сбрасывает выделение WPF ListBox; вернуть его,
+                    // иначе после назначения борта «ПРЕВЬЮ» очищается.
                     lstLiveries.Items[idx] = RowFor(entry);
+                    lstLiveries.SelectedIndex = idx;
                     UpdatePreview();
                 }
             };
@@ -381,12 +425,42 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         }
     }
 
+    // Подпись страницы каталога в стилистике программы: «волна» — как волна
+    // целей на HUD, а не канцелярское «Стр. 1».
+    private static string PageCaption(int page)
+    {
+        return "ВОЛНА " + PageNumber(page);
+    }
+
+    // Номер волны двумя знаками (01, 02 …): односимвольный номер «прыгал» по
+    // ширине и подпись дёргалась при смене страницы.
+    private static string PageNumber(int page)
+    {
+        if (page < 1) page = 1;
+        return page.ToString("00");
+    }
+
     private static LiveryRow RowFor(LiveryEntry e)
     {
         LiveryRow row = new LiveryRow();
         string mark = e.Valid ? "" : " [!невалидна]";
         row.Text = string.Format("[{0}] {1}  ({2}){3}", e.Source, e.Name, e.Aircraft, mark);
         row.Installed = e.Source == "Workshop";
+        return row;
+    }
+
+    // Строка каталога Workshop. Вынесена отдельно, чтобы обновление строки после
+    // скачивания/удаления не собирало тот же текст вручную: формат «✔ [WS #id] …»
+    // должен совпадать с тем, что строит SearchCatalogAsync, иначе строка после
+    // замены выглядит иначе, чем остальные.
+    private static LiveryRow CatalogRowFor(WorkshopCatalogItem it, bool installed)
+    {
+        LiveryRow row = new LiveryRow();
+        row.Installed = installed;
+        row.Text = string.Format("{0}[WS #{1}] {2}{3}",
+            installed ? "✔ " : "",
+            it.PublishedFileId, it.Title,
+            installed ? "  [УСТАНОВЛЕНО]" : "");
         return row;
     }
 
@@ -406,19 +480,28 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         double H = root.ActualHeight;
         if (W < 400 || H < 300) return;
 
-        // Шапка карточек: 100 px, дальше тело до строки статуса.
-        SetRect(cardHeader, 12, 8, W - 24, 100 + CardTitleH);
-        double top = 8 + 100 + CardTitleH + 8;
+        // Шапка карточек: 112 px (три ряда: вкладки, поиск, чекбокс + пагинация),
+        // дальше тело до строки статуса. Ряд пагинации добавился в шапку, когда
+        // её убрали из правого верхнего угла — теперь она под «Проверить ливреи».
+        double headerBody = 112;
+        SetRect(cardHeader, 12, 8, W - 24, headerBody + CardTitleH);
+        double top = 8 + headerBody + CardTitleH + 8;
         double footerH = 26;
         double bodyH = Math.Max(120, H - top - footerH - 12);
         double gap = 10;
-        double actionsW = 200;
-        double listW = (W - 24 - actionsW - gap * 2) * 0.62;
-        double previewW = W - 24 - actionsW - gap * 2 - listW;
+
+        // Список «ЛИВРЕИ» — вдвое уже прежнего (было 0.62 ширины тела): панель
+        // «ДЕЙСТВИЯ» ушла из правой колонки под превью, и освободившуюся ширину
+        // забирает превью.
+        double listW = Math.Max(200, (W - 24 - gap) * 0.31);
+        double rightW = Math.Max(240, W - 24 - gap - listW);
+        double rightX = 12 + listW + gap;
+        double actionsH = Math.Max(90, Math.Min(150, bodyH - 130));
+        double previewH = Math.Max(80, bodyH - actionsH - gap);
 
         SetRect(cardList, 12, top, listW, bodyH);
-        SetRect(cardPreview, 12 + listW + gap, top, previewW, bodyH);
-        SetRect(cardActions, 12 + listW + gap + previewW + gap, top, actionsW, bodyH);
+        SetRect(cardPreview, rightX, top, rightW, previewH);
+        SetRect(cardActions, rightX, top + previewH + gap, rightW, actionsH);
 
         // --- вкладки ---
         SetPos(btnTabMy, 12 + 10, 8 + CardTitleH + 8);
@@ -430,42 +513,48 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         SetPos(txtSearch, 12 + 194, row2);
         SetPos(btnSearchOrRefresh, 12 + 392, row2);
         SetPos(btnLiveryInt, 12 + 508, row2);
-        SetPos(chkWorkshop, 12 + 10, 8 + CardTitleH + 76);
 
-        // --- страницы (каталог) ---
-        double headerRight = 12 + (W - 24);
-        SetPos(btnPrevPage, headerRight - 244, 8 + CardTitleH + 73);
-        SetPos(lblPage, headerRight - 168, 8 + CardTitleH + 78);
-        SetPos(btnNextPage, headerRight - 104, 8 + CardTitleH + 73);
+        // --- третий ряд шапки: чекбокс слева, пагинация каталога справа ---
+        double row3 = 8 + CardTitleH + 76;
+        SetPos(chkWorkshop, 12 + 10, row3);
+
+        // Пагинация встала ровно под «Проверить ливреи» (её левый край 12 + 508,
+        // ширина 168): раньше она висела в правом верхнем углу отдельно от всего.
+        double pagX = 12 + 508;
+        SetPos(btnPrevPage, pagX, row3);
+        SetPos(lblPage, pagX + 80, row3 + 3);
+        SetPos(btnNextPage, pagX + 80 + 76 + 8, row3);
 
         // --- список ---
         SetRect(lstLiveries, 12 + 8, top + 8 + CardTitleH, listW - 16, Math.Max(60, bodyH - 16 - CardTitleH));
 
         // --- превью ---
-        double prevX = 12 + listW + gap;
-        SetPos(lblPrevTitle, prevX + 10, top + 6 + CardTitleH);
-        double imgH = Math.Max(60, bodyH - 82 - CardTitleH);
-        SetRect(picPreviewFrame, prevX + 10, top + 26 + CardTitleH, previewW - 20, imgH);
-        SetPos(lblPreviewInfo, prevX + 10, top + bodyH - 48);
+        SetPos(lblPrevTitle, rightX + 10, top + 6 + CardTitleH);
+        double imgH = Math.Max(40, previewH - 82 - CardTitleH);
+        SetRect(picPreviewFrame, rightX + 10, top + 26 + CardTitleH, rightW - 20, imgH);
+        SetPos(lblPreviewInfo, rightX + 10, top + previewH - 48);
 
-        // --- колонка действий ---
-        double actX = 12 + listW + gap + previewW + gap;
-        double bx = actX + 10;
-        double bw = actionsW - 20;
-        double by = top + 20 + CardTitleH;
+        // --- действия: под превью, в две колонки ---
+        // Кнопок в «МОИХ ЛИВРЕЯХ» шесть, столбиком они требовали бы ~250 px
+        // высоты; пара колонок держит панель в ~150 px и оставляет превью живое.
+        double bx = rightX + 10;
+        double colGap = 10;
+        double bw = Math.Max(120, (rightW - 20 - colGap) / 2);
+        double by = top + previewH + gap + 8 + CardTitleH;
         VtolQol.Ui.GlowButton[] acts = new VtolQol.Ui.GlowButton[]
         {
             btn3D, btnDownloadWs, btnDeleteWs, btnInstallFolder, btnInstallZip, btnDelete, btnOpenDir, btnOpenItemDir
         };
+        int slot = 0;
         foreach (VtolQol.Ui.GlowButton b in acts)
         {
             if (b == null) continue;
             if (b.Visibility == Visibility.Collapsed) continue;
             b.Width = bw;
             b.Height = 30;
-            Canvas.SetLeft(b, bx);
-            Canvas.SetTop(b, by);
-            by += 34;
+            Canvas.SetLeft(b, bx + (slot % 2) * (bw + colGap));
+            Canvas.SetTop(b, by + (slot / 2) * 34);
+            slot++;
         }
 
         // --- футер ---
@@ -473,14 +562,14 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         SetPos(lblStatus, 14, H - footerH - 8);
 
         // --- полоса прогресса скачивания ---
-        // Живёт внизу колонки действий и пересчитывается вместе с раскладкой, поэтому
-        // при ресайзе не уезжает за край карточки. При удалении снимается из Canvas
+        // Живёт внизу карточки «ДЕЙСТВИЯ» и пересчитывается вместе с раскладкой,
+        // поэтому при ресайзе не уезжает за край. При удалении снимается из Canvas
         // (см. конец BtnDownloadWs_Click), а здесь только позиционируется.
         if (progressBar != null && root.Children.IndexOf(progressBar) >= 0)
         {
-            progressBar.Width = Math.Max(60, bw);
+            progressBar.Width = Math.Max(60, rightW - 20);
             Canvas.SetLeft(progressBar, bx);
-            Canvas.SetTop(progressBar, top + bodyH - 30);
+            Canvas.SetTop(progressBar, top + previewH + gap + actionsH - 28);
         }
     }
 
@@ -564,8 +653,12 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         }
         if (!show) return;
 
+        // Плашка центрируется над списком, поэтому её ширина не может быть больше
+        // самого списка: после сужения колонки «ЛИВРЕИ» фиксированные 340 px
+        // вылезали бы на превью.
+        double loaderW = Math.Max(200, Math.Min(340, lstLiveries.Width - 12));
         pnlCatalogLoader = new Border();
-        pnlCatalogLoader.Width = 340;
+        pnlCatalogLoader.Width = loaderW;
         pnlCatalogLoader.Height = 78;
         pnlCatalogLoader.Background = VtolQol.Ui.UiTheme.GlassHiBrush;
         pnlCatalogLoader.BorderBrush = VtolQol.Ui.UiTheme.BorderHiBrush;
@@ -583,7 +676,7 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
 
         root.Children.Add(pnlCatalogLoader);
         Canvas.SetZIndex(pnlCatalogLoader, 100);
-        Canvas.SetLeft(pnlCatalogLoader, Canvas.GetLeft(lstLiveries) + (lstLiveries.Width - 340) / 2);
+        Canvas.SetLeft(pnlCatalogLoader, Canvas.GetLeft(lstLiveries) + (lstLiveries.Width - loaderW) / 2);
         Canvas.SetTop(pnlCatalogLoader, Canvas.GetTop(lstLiveries) + (lstLiveries.Height - 78) / 2);
 
         int elapsedSec = 0;
@@ -604,7 +697,7 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
         lstLiveries.Items.Clear();
         catalogItems.Clear();
         picPreview.Source = null;
-        lblPage.Text = "Стр. " + catalogPage;
+        lblPage.Text = PageCaption(catalogPage);
         string ac = cmbAircraft.SelectedText.Length > 0 ? cmbAircraft.SelectedText : "Все самолеты";
         string q = (txtSearch.Text ?? "").Trim();
         lblStatus.Text = "Загрузка каталога Steam Workshop...";
@@ -628,20 +721,14 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
                     foreach (WorkshopCatalogItem it in catalogItems)
                     {
                         bool alreadyInstalled = !string.IsNullOrEmpty(wsContentDir) && Directory.Exists(Path.Combine(wsContentDir, it.PublishedFileId));
-                        LiveryRow row = new LiveryRow();
-                        row.Installed = alreadyInstalled;
-                        row.Text = string.Format("{0}[WS #{1}] {2}{3}",
-                            alreadyInstalled ? "✔ " : "",
-                            it.PublishedFileId, it.Title,
-                            alreadyInstalled ? "  [УСТАНОВЛЕНО]" : "");
-                        lstLiveries.Items.Add(row);
+                        lstLiveries.Items.Add(CatalogRowFor(it, alreadyInstalled));
                     }
                     // Верхняя граница пагинации: пустая страница не должна становиться «текущей»,
                     // а «След.» раньше наращивал номер бесконечно.
                     if (catalogItems.Count == 0 && catalogPage > 1)
                     {
                         catalogPage--;
-                        lblStatus.Text = "Больше страниц нет: страница " + (catalogPage + 1) + " пуста.";
+                        lblStatus.Text = "Больше волн нет: волна " + PageNumber(catalogPage + 1) + " пуста.";
                     }
                     else if (!string.IsNullOrEmpty(WorkshopBrowser.LastSearchError))
                     {
@@ -650,7 +737,7 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
                     }
                     else
                     {
-                        lblStatus.Text = "Найдено в Steam Workshop на странице " + catalogPage + ": " + catalogItems.Count;
+                        lblStatus.Text = "Найдено в Steam Workshop в волне " + PageNumber(catalogPage) + ": " + catalogItems.Count;
                     }
                     btnNextPage.IsEnabled = catalogItems.Count > 0;
                     btnPrevPage.IsEnabled = catalogPage > 1;
@@ -755,19 +842,36 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
                     if (downloaded)
                     {
                         lblStatus.Text = "✔ Ливрея \"" + item.Title + "\" скачана и установлена!";
-                        int selIdx = lstLiveries.SelectedIndex;
-                        if (selIdx >= 0 && selIdx < lstLiveries.Items.Count)
+                        // Ищем строку скачанной ливреи по ID, а не по текущему
+                        // SelectedIndex: за время загрузки каталог могли обновить.
+                        int downloadedIdx = -1;
+                        int rows = Math.Min(catalogItems.Count, lstLiveries.Items.Count);
+                        for (int i = 0; i < rows; i++)
                         {
-                            LiveryRow row = lstLiveries.Items[selIdx] as LiveryRow;
-                            if (row != null && !row.Installed)
+                            if (catalogItems[i].PublishedFileId == item.PublishedFileId) { downloadedIdx = i; break; }
+                        }
+                        if (downloadedIdx >= 0)
+                        {
+                            // Меняем существующую строку на месте (LiveryRow теперь
+                            // уведомляет об изменениях). Подмена элемента в
+                            // Items[selIdx] пересоздавала контейнер и сбрасывала
+                            // выделение — отсюда очищенное «ПРЕВЬЮ» после скачивания.
+                            LiveryRow row = lstLiveries.Items[downloadedIdx] as LiveryRow;
+                            if (row != null)
                             {
-                                row.Installed = true;
-                                row.Text = "✔ " + row.Text + "  [УСТАНОВЛЕНО]";
-                                lstLiveries.Items[selIdx] = row;
+                                LiveryRow fresh = CatalogRowFor(item, true);
+                                row.Installed = fresh.Installed;
+                                row.Text = fresh.Text;
                             }
                         }
-                        SetCatalogPrimaryButtonMode(true);
-                        btnDeleteWs.Visibility = Visibility.Visible;
+                        // Кнопки действий относятся к ВЫБРАННОЙ строке. Если после
+                        // завершения выбрана она же (обычный случай) — переводим
+                        // пару «Скачать/3D» в режим установленной ливреи.
+                        if (downloadedIdx >= 0 && lstLiveries.SelectedIndex == downloadedIdx)
+                        {
+                            SetCatalogPrimaryButtonMode(true);
+                            btnDeleteWs.Visibility = Visibility.Visible;
+                        }
                         ApplyLayout();
                     }
                     else if (!string.IsNullOrEmpty(errMsg))
@@ -849,10 +953,15 @@ public class LiveryManagerWindow : VtolQol.Ui.ChromeWindow
                     int selIdx = lstLiveries.SelectedIndex;
                     if (selIdx >= 0 && selIdx < lstLiveries.Items.Count)
                     {
-                        LiveryRow row = new LiveryRow();
-                        row.Installed = false;
-                        row.Text = string.Format("[WS #{0}] {1}", item.PublishedFileId, item.Title);
-                        lstLiveries.Items[selIdx] = row;
+                        // Та же ловушка, что при скачивании: подмена элементы
+                        // сбрасывает выделение. Обновляем строку на месте.
+                        LiveryRow row = lstLiveries.Items[selIdx] as LiveryRow;
+                        if (row != null)
+                        {
+                            LiveryRow fresh = CatalogRowFor(item, false);
+                            row.Installed = fresh.Installed;
+                            row.Text = fresh.Text;
+                        }
                     }
                     SetCatalogPrimaryButtonMode(false);
                     btnDeleteWs.Visibility = Visibility.Collapsed;

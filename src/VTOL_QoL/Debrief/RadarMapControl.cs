@@ -568,15 +568,26 @@ namespace VtolQol.Ui
             if (!showWeather || s == null || !s.WeatherKnown) return;
             if (s.WindSpeedMs < 0.4) return;   // штиль: стрелок нет, чтобы не рябить
 
-            double step = 190.0;
+            if (is3DMode || pixelsPerMeter <= 0.0) return;
+            // Шаг решётки в МЕТРАХ (степень двойки от километра): стрелки стоят на мировых
+            // узлах и едут вместе с картой при сдвиге; раньше шаг был в пикселях экрана
+            // и стрелки оставались на месте, пока двигалась карта под ними.
+            double stepM = 1000.0 * Math.Pow(2.0, Math.Round(Math.Log(190.0 / pixelsPerMeter / 1000.0, 2.0)));
+            double step = stepM * pixelsPerMeter;
             double len = 18.0 + Math.Min(16.0, s.WindSpeedMs * 2.0);
             double downwind = (s.WindDirDeg + 180.0) * Math.PI / 180.0;
             double dx = Math.Sin(downwind);
             double dy = -Math.Cos(downwind);
             Pen pen = UiTheme.P(UiTheme.Alpha(UiTheme.Cyan, 34), 1.0);
-            for (double y = step * 0.5; y < h; y += step)
+            double minWx = camCenterX - (w * 0.5) / pixelsPerMeter;
+            double maxWy = camCenterY + (h * 0.5) / pixelsPerMeter;
+            double firstWx = (Math.Floor(minWx / stepM) + 0.5) * stepM;
+            double firstWy = (Math.Ceiling(maxWy / stepM) - 0.5) * stepM;
+            double x0 = w * 0.5 + (firstWx - camCenterX) * pixelsPerMeter;
+            double y0 = h * 0.5 - (firstWy - camCenterY) * pixelsPerMeter;
+            for (double y = y0; y < h + step; y += step)
             {
-                for (double x = step * 0.5; x < w; x += step)
+                for (double x = x0; x < w + step; x += step)
                 {
                     Point a = new Point(x - dx * len * 0.5, y - dy * len * 0.5);
                     Point b = new Point(x + dx * len * 0.5, y + dy * len * 0.5);
@@ -1350,7 +1361,7 @@ namespace VtolQol.Ui
                         Color sc = poi.Coalition == "Enemies" ? Color.FromArgb((byte)255, (byte)255, (byte)155, (byte)35) : Colors.DeepSkyBlue;
                         Pen sPen = UiTheme.P(sc, 1.5);
                         dc.DrawGeometry(null, sPen, PolyGeometry(new Point[] { new Point(pt.X, pt.Y - 6), new Point(pt.X - 6, pt.Y + 5), new Point(pt.X + 6, pt.Y + 5) }, true));
-                        if (pixelsPerMeter > 0.015)
+                        if (pixelsPerMeter > 0.015 && !poi.HasEntity)
                             drawSmartBadge("poi_" + poiIdx, poi.Label, PoiFont, UiTheme.Alpha(sc, 220), sc, pt.X, pt.Y, false, 1.0, 9.0);
                     }
                 }

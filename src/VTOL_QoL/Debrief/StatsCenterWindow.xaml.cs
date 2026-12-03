@@ -24,6 +24,7 @@ namespace VtolQol.Ui
     public partial class StatsCenterWindow : ChromeWindow
     {
         private StatsResult result = new StatsResult();
+        private bool recalcQueued = false;
 
         public StatsCenterWindow()
         {
@@ -32,6 +33,11 @@ namespace VtolQol.Ui
             btnRecalc.AccentColor = UiTheme.Accent;
             btnCopy.AccentColor = UiTheme.Cyan;
             chkNative.IsChecked = true;
+            // Раньше чекбокс «нативные .vtr» не был подписан на переключение:
+            // галочка менялась, но статистика пересчитывалась только по кнопке
+            // «Пересчитать». Теперь смена галочки сразу запускает пересчёт.
+            chkNative.Checked += delegate { StartRecalc(); };
+            chkNative.Unchecked += delegate { StartRecalc(); };
 
             List<string> views = new List<string>();
             views.Add("ПО БОРТУ");
@@ -58,6 +64,15 @@ namespace VtolQol.Ui
 
         private void StartRecalc()
         {
+            // Переключение чекбокса во время хода скана раньше поднимало второй
+            // фоновый пересчёт по тому же каталогу: результаты приходили вразнобой,
+            // а статус «прыгал». Теперь второй заход откладывается до конца текущего.
+            if (btnRecalc.IsEnabled == false)
+            {
+                recalcQueued = true;
+                lblStatus.Text = "Жду окончания текущего пересчёта...";
+                return;
+            }
             btnRecalc.IsEnabled = false;
             lblStatus.Text = "Сканирую реплеи...";
             string nick = SettingsManager.Get("LastPilotNick", "");
@@ -99,6 +114,14 @@ namespace VtolQol.Ui
                         else
                             lblStatus.Text = "Вылетов: " + result.Sorties.Count + " · Налёт: " +
                                 TotalHours(result).ToString("F1", CultureInfo.InvariantCulture) + " ч";
+
+                        // Если чекбокс щёлкали во время скана — пересчитываем ещё раз
+                        // уже по актуальному состоянию галочки.
+                        if (recalcQueued)
+                        {
+                            recalcQueued = false;
+                            StartRecalc();
+                        }
                     }));
                 }
                 catch { }

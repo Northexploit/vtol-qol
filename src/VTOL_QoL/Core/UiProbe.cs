@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -86,6 +87,12 @@ namespace VtolQol.Ui
                 if (probeNote.Length > 0) sb.AppendLine(probeNote);
 
                 problems += DumpTree(w, w, sb);
+
+                // Главное окно: у «✈ МЕНЕДЖЕР ЛИВРЕЙ» жаловались на залипшую
+                // подсветку. Проверяем не событие, а кадр: включили hover,
+                // выключили — картинка обязана вернуться пиксель в пиксель.
+                global::MainWindow mainProbe = w as global::MainWindow;
+                if (mainProbe != null) problems += ProbeMainLivery(w, sb);
 
                 // «ТРЕКИ»: кроме вёрстки проверяются два поведения, о которых
                 // писал пользователь — «Пуск» без выбранного трека и клик по
@@ -335,6 +342,10 @@ namespace VtolQol.Ui
                         problems++;
                     }
                 }
+
+                // Отдельно: перерисовка по смене состояния (галка и подсветка),
+                // без участия мыши — тот же класс жалоб, что и «Удалить» выше.
+                problems += StateRepaintProbe(sb);
             }
             catch (Exception ex)
             {
@@ -597,6 +608,189 @@ namespace VtolQol.Ui
             {
                 try { tw.Close(); } catch { }
             }
+        }
+
+        // Кнопка «✈ МЕНЕДЖЕР ЛИВРЕЙ» главного окна: подсветка должна не только
+        // включаться, но и ГАСНУТЬ, возвращая кадр к исходному. Проба снимает
+        // контрол через VisualBrush в трёх состояниях и сравнивает пиксели.
+        private static int ProbeMainLivery(Window w, StringBuilder sb)
+        {
+            int problems = 0;
+            GlowButton b = FindGlowButton(w, "МЕНЕДЖЕР ЛИВРЕЙ");
+            if (b == null)
+            {
+                sb.AppendLine("MAIN_LIVERY кнопка не найдена");
+                return 1;
+            }
+            try
+            {
+                sb.AppendLine("MAIN_LIVERY found=True mouseOver=" + b.IsMouseOver +
+                              " hover=" + b.ProbeHoverActive + " enabled=" + b.IsEnabled +
+                              " focus=" + b.IsKeyboardFocused);
+                Point scrTl = b.PointToScreen(new Point(0, 0));
+                Point scrBr = b.PointToScreen(new Point(b.ActualWidth, b.ActualHeight));
+                sb.AppendLine("MAIN_LIVERY_SCREEN tl=" + Num(scrTl.X) + "," + Num(scrTl.Y) +
+                              " br=" + Num(scrBr.X) + "," + Num(scrBr.Y) +
+                              " size=" + Num(scrBr.X - scrTl.X) + "x" + Num(scrBr.Y - scrTl.Y));
+                RenderTargetBitmap rest = ShotOf(b);
+                SaveShot(rest, "main_livery_rest");
+
+                b.ProbeSetHover(true);
+                FlushRender(w);
+                RenderTargetBitmap hot = ShotOf(b);
+                SaveShot(hot, "main_livery_hover");
+
+                b.ProbeSetHover(false);
+                FlushRender(w);
+                RenderTargetBitmap back = ShotOf(b);
+                SaveShot(back, "main_livery_after");
+
+                int onDiff = CountPixelDiff(rest, hot);
+                int offDiff = CountPixelDiff(rest, back);
+                sb.AppendLine("MAIN_LIVERY_HOVER on_diff=" + onDiff + " off_diff=" + offDiff);
+                if (onDiff < 20)
+                {
+                    sb.AppendLine("    HOVER_INVISIBLE подсветка кнопки не видна на кадре");
+                    problems++;
+                }
+                if (offDiff > 20)
+                {
+                    sb.AppendLine("    HOVER_STUCK_OFF подсветка не погасла: кадр не вернулся");
+                    problems++;
+                }
+
+                // Сторож обязан погасить подсветку сам, даже если её включили
+                // принудительно и MouseLeave не придёт: курсор пробы заведомо
+                // вне кнопки (окно за пределами экрана).
+                b.ProbeSetHover(true);
+                DateTime until = DateTime.Now.AddMilliseconds(320);
+                while (DateTime.Now < until)
+                {
+                    w.Dispatcher.Invoke(new Action(delegate { }), DispatcherPriority.Background);
+                    Thread.Sleep(20);
+                }
+                sb.AppendLine("MAIN_LIVERY_WATCH hoverAfterWait=" + b.ProbeHoverActive);
+                if (b.ProbeHoverActive)
+                {
+                    sb.AppendLine("    HOVER_WATCH_FAIL сторож не погасил подсветку");
+                    problems++;
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXCEPTION main_livery " + ex.GetType().Name + ": " + ex.Message);
+                problems++;
+            }
+            return problems;
+        }
+
+        // Поиск кнопки по подписи в визуальном дереве окна (для пробы главного окна).
+        private static GlowButton FindGlowButton(DependencyObject root, string needle)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < n; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(root, i);
+                GlowButton gb = child as GlowButton;
+                if (gb != null)
+                {
+                    string text = gb.Content as string;
+                    if (text != null && text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) return gb;
+                }
+                GlowButton deep = FindGlowButton(child, needle);
+                if (deep != null) return deep;
+            }
+            return null;
+        }
+
+        // ---------------------------------------------------------------------
+        // Перерисовка СОБСТВЕННОГО вида контрола при смене его состояния.
+        // Жалоба человека: «галка не ставится, пока повторно не наведёшь курсор»
+        // и «кнопка меняет цвет при наведении, а при уходе курсора — не
+        // возвращается». Причина у обеих одна: ThemeCheck/GlowButton рисуют себя
+        // в OnRender, а IsChecked и hover-флаги не помечены AffectsRender, поэтому
+        // смена состояния сама по себе кадр НЕ обновляла — помогал только следующий
+        // MouseEnter/MouseLeave. Проверяется числом: кадр до, кадр после смены
+        // состояния БЕЗ всякой мыши.
+        // ---------------------------------------------------------------------
+        private static int StateRepaintProbe(StringBuilder sb)
+        {
+            int problems = 0;
+            Window tw = new Window();
+            tw.ShowActivated = false;
+            tw.WindowStartupLocation = WindowStartupLocation.Manual;
+            tw.Left = -20000;
+            tw.Top = -20000;
+            tw.Width = 240;
+            tw.Height = 160;
+            try
+            {
+                Canvas cv = new Canvas();
+
+                ThemeCheck ck = new ThemeCheck();
+                ck.Content = "Галка";
+                ck.Width = 120;
+                ck.Height = 22;
+                Canvas.SetLeft(ck, 10);
+                Canvas.SetTop(ck, 10);
+
+                GlowButton gb = new GlowButton();
+                gb.Kind = BtnKind.Danger;
+                gb.Content = "Удалить";
+                gb.Width = 160;
+                gb.Height = 30;
+                Canvas.SetLeft(gb, 10);
+                Canvas.SetTop(gb, 60);
+
+                cv.Children.Add(ck);
+                cv.Children.Add(gb);
+                tw.Content = cv;
+                tw.Show();
+                FlushRender(tw);
+
+                RenderTargetBitmap ckA = ShotOf(ck);
+                ck.IsChecked = true;
+                FlushRender(tw);
+                RenderTargetBitmap ckB = ShotOf(ck);
+                int ckDiff = CountPixelDiff(ckA, ckB);
+                sb.AppendLine("CHECK_REDRAW diff=" + ckDiff);
+                if (ckDiff < 20)
+                {
+                    sb.AppendLine("    CHECK_STUCK галка не перерисовалась без наведения мыши");
+                    problems++;
+                }
+
+                RenderTargetBitmap gbA = ShotOf(gb);
+                gb.ProbeSetHover(true);
+                FlushRender(tw);
+                RenderTargetBitmap gbB = ShotOf(gb);
+                gb.ProbeSetHover(false);
+                FlushRender(tw);
+                RenderTargetBitmap gbC = ShotOf(gb);
+                int onDiff = CountPixelDiff(gbA, gbB);
+                int offDiff = CountPixelDiff(gbA, gbC);
+                sb.AppendLine("HOVER_REDRAW on_diff=" + onDiff + " reverted_diff=" + offDiff);
+                if (onDiff < 20)
+                {
+                    sb.AppendLine("    HOVER_INVISIBLE подсветка Danger-кнопки не видна на кадре");
+                    problems++;
+                }
+                if (offDiff > 20)
+                {
+                    sb.AppendLine("    HOVER_STUCK_OFF подсветка не погасла: цвет не вернулся");
+                    problems++;
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("EXCEPTION state_repaint " + ex.GetType().Name + ": " + ex.Message);
+                problems++;
+            }
+            finally
+            {
+                try { tw.Close(); } catch { }
+            }
+            return problems;
         }
 
         private static string KindOf(object o)

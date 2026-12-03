@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -19,5 +19,8 @@ public class MapPoiMarker
     public double Y;
     public double RadiusMeters;
     public double Heading;   // курс ВПП, градусы (для аэродромов)
+    // У ЗРК-маркера есть одноимённая наземная сущность в той же точке: её плашка уже
+    // подписывает юнит, поэтому вторая подпись маркера давала дубль названия на карте.
+    public bool HasEntity;
 }
 

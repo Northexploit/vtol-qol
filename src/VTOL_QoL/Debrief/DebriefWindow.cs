@@ -475,6 +475,11 @@ namespace VtolQol.Ui
             // «ТЕПЛО» действует и на 3D: плотность событий рисуется поверх рельефа.
             radar3D.GetShowHeat = delegate { return radarMap.showHeatmap; };
             radar3D.GetFollowId = delegate { return radarMap.followEntityId; };
+            radar3D.GetCamAltM = delegate
+            {
+                bool on = follow3DCam && is3DMode && !string.IsNullOrEmpty(radarMap.followEntityId) && chaseAltInit;
+                return on ? chaseAltM : double.NaN;
+            };
             radar3D.GetIsPlaying = delegate { return radarMap.isPlaying; };
 
             btnRuler = MakeButton("📏", BtnKind.Quiet, UiTheme.TextDim, 34, 26);
@@ -1460,8 +1465,29 @@ namespace VtolQol.Ui
                 isPanning = true;
                 lastPanX = e.X;
                 lastPanY = e.Y;
+                glDownX = e.X;
+                glDownY = e.Y;
             };
-            radar3D.MouseUp += delegate { isPanning = false; };
+            radar3D.MouseUp += delegate(object s, System.Windows.Forms.MouseEventArgs e)
+            {
+                isPanning = false;
+                // Одиночный клик ЛКМ (без перетаскивания) по юниту — выбрать его и
+                // включить слежение камеры; перетаскивание по-прежнему вращает вид.
+                if (e.Button != System.Windows.Forms.MouseButtons.Left) return;
+                if (Math.Abs(e.X - glDownX) > 4 || Math.Abs(e.Y - glDownY) > 4) return;
+                DebriefEntity picked = radar3D.PickEntityAt(e.X, e.Y, 16f);
+                if (picked == null) return;
+                radarMap.followEntityId = picked.Id;
+radarMap.followPlayer = false;
+                follow3DCam = true;
+                // Новая цель: камера встаёт сзади по курсу, на невысокий угол.
+                chaseAltInit = false;
+                chaseYawOffset = 0.0;
+                radarMap.camPitchDeg = Math.Min(radarMap.camPitchDeg, 22.0);
+                if (chkFollowPlayer.IsChecked == true) chkFollowPlayer.IsChecked = false;
+                SyncFollowCombo(picked.Id);
+                UpdateFrame();
+            };
             radar3D.MouseMove += delegate(object s, System.Windows.Forms.MouseEventArgs e)
             {
                 double dx = e.X - lastPanX;
@@ -1480,14 +1506,28 @@ namespace VtolQol.Ui
             radar3D.Cursor = System.Windows.Forms.Cursors.Hand;
         }
 
+        // Слежение камеры 3D за выбранным кликом юнитом. Сбрасывается ручным сдвигом
+        // (ПКМ), снятием цели и переключением в 2D-режим не мешает: там своё «Следить».
+        private bool follow3DCam = false;
+        // Камера «как в GTA»: летит за юнитом, встаёт сзади по его курсу и берёт его высоту.
+        // Курс и высота сглаживаются, а ручное вращение хранится как смещение курса,
+        // поэтому ЛКМ-вращение работает и в режиме слежения.
+        private bool chaseAltInit = false;
+        private double chaseAltM = 0.0;
+        private double chaseHdg = 0.0;
+        private double chaseYawOffset = 0.0;
+        private int glDownX = 0, glDownY = 0;
+
         private void ApplyPanDelta(double dx, double dy, bool left, bool right)
         {
+            if (right) follow3DCam = false;
             if (left)
             {
                 if (is3DMode)
                 {
                     radarMap.camYawDeg = (radarMap.camYawDeg + dx * 0.45 + 360.0) % 360.0;
                     radarMap.camPitchDeg = Math.Max(3.0, Math.Min(89.0, radarMap.camPitchDeg + dy * 0.40));
+                    if (follow3DCam) chaseYawOffset = (chaseYawOffset + dx * 0.45 + 360.0) % 360.0;
                 }
                 // Линейка живёт только на 2D-карте и ставится кликом (см. MouseUp
                 // у AttachMapMouse). Здесь раньше стояла ветка, передававшая dx/dy
@@ -1653,12 +1693,18 @@ namespace VtolQol.Ui
             if (cmbFollowTarget.SelectedIndex <= 0)
             {
                 radarMap.followEntityId = "";
+                follow3DCam = false;
             }
             else if (!string.IsNullOrEmpty(sel))
             {
                 int idxBr = sel.LastIndexOf('[');
                 if (idxBr >= 0 && sel.EndsWith("]"))
+                {
                     radarMap.followEntityId = sel.Substring(idxBr + 1, sel.Length - idxBr - 2);
+                    follow3DCam = true;
+                    chaseAltInit = false;
+                    chaseYawOffset = 0.0;
+                }
             }
             UpdateFrame();
         }
@@ -1870,10 +1916,21 @@ namespace VtolQol.Ui
                 DebriefSample st = tracked.GetStateAt(currentTime);
                 if (st != null)
                 {
-                    if (radarMap.followPlayer)
+                    bool followCam3D = follow3DCam && is3DMode && !string.IsNullOrEmpty(radarMap.followEntityId);
+                    if (radarMap.followPlayer || followCam3D)
                     {
                         radarMap.camCenterX = st.X;
                         radarMap.camCenterY = st.Y;
+                    }
+                    if (followCam3D)
+                    {
+                        double tgtAlt = st.Alt;
+                        if (tracked.Type == "Ground") tgtAlt = Math.Max(st.Alt, session.GetGroundAltitudeAt(st.X, st.Y));
+                        if (!chaseAltInit) { chaseAltInit = true; chaseAltM = tgtAlt; chaseHdg = st.Heading; }
+                        chaseAltM += (tgtAlt - chaseAltM) * 0.18;
+                        double dh = ((st.Heading - chaseHdg + 540.0) % 360.0) - 180.0;
+                        chaseHdg = (chaseHdg + dh * 0.07 + 360.0) % 360.0;
+                        radarMap.camYawDeg = (chaseHdg + chaseYawOffset + 360.0) % 360.0;
                     }
                     // Перегрузки в DebriefSample нет вовсе (поля G не существует), поэтому
                     // прежний литерал 0.0 печатал «G 0.0» на любом кадре — то есть врал.

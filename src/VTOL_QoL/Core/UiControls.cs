@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -93,6 +94,47 @@ namespace VtolQol.Ui
     }
 
     // =====================================================================
+    // === ПОСЛЕДНИЙ ВВОД: МЫШЬ ИЛИ КЛАВИАТУРА ==============================
+    // =====================================================================
+    // Штатный фокус-визуал WPF показывает рамку только при навигации с
+    // клавиатуры. Своя отрисовка GlowButton этого не знала: после клика мышью
+    // кнопка получала фокус и оставалась с акцентным контуром — со стороны это
+    // выглядело как «выделение, которое не снимается». PreProcessInput —
+    // единственный публичный канал, различающий мышь и клавиатуру (внутренний
+    // ShowKeyboardCues у KeyboardNavigation недоступен).
+    public static class UiInputMode
+    {
+        private static bool keyboard;
+        private static bool hooked;
+
+        public static bool KeyboardCues
+        {
+            get
+            {
+                Hook();
+                return keyboard;
+            }
+        }
+
+        private static void Hook()
+        {
+            if (hooked) return;
+            hooked = true;
+            try
+            {
+                InputManager.Current.PreProcessInput += delegate(object sender, PreProcessInputEventArgs e)
+                {
+                    if (e.StagingItem == null) return;
+                    InputEventArgs args = e.StagingItem.Input;
+                    if (args is KeyboardEventArgs) keyboard = true;
+                    else if (args is MouseEventArgs) keyboard = false;
+                };
+            }
+            catch { }
+        }
+    }
+
+    // =====================================================================
     // === КНОПКА В СТИЛЕ ТЕМЫ (Glow / Ghost / Danger / Quiet) ==============
     // =====================================================================
     // Порт GlowButton из Theme.cs. Кнопка рисует себя сама (рамка, градиент,
@@ -120,17 +162,30 @@ namespace VtolQol.Ui
             Focusable = true;
             SnapsToDevicePixels = true;
             Cursor = Cursors.Hand;
-            // Смена палитры: кнопка кэширует акцент в поле, поэтому берём его заново.
-            // НО только если акцент не задан вызывающим кодом: у «крестика» шапки
-            // (и у Danger-кнопок) AccentColor = Danger, а прежняя версия обработчика
-            // перетирала его общим акцентом — после смены палитры красное закрытие
-            // становилось синим.
             UiTheme.PaletteChanged += delegate
             {
                 if (!accentExplicit) accent = UiTheme.Accent;
                 InvalidateVisual();
             };
             IsEnabledChanged += OnEnabledChanged;
+            // Окно кнопки нужно, чтобы погасить подсветку при его деактивации
+            // (поверх открылся «Менеджер ливрей» или другое окно). Loaded, а не
+            // конструктор: до подключения к дереву Window.GetWindow даёт null.
+            Loaded += delegate { HookHostWindow(); };
+            Unloaded += delegate { ApplyHover(false); UnhookHostWindow(); };
+            IsVisibleChanged += delegate(object s, DependencyPropertyChangedEventArgs e)
+            {
+                if (!IsVisible) ApplyHover(false);
+            };
+
+            // Единственный надёжный канал смены «мышь над кнопкой»: WPF сам
+            // уведомляет об изменении IsMouseOver, тогда как routed-события
+            // MouseEnter/MouseLeave теряются (кнопка выключилась под курсором,
+            // поверх открылся модальный диалог, курсор ушёл из окна). Без этого
+            // подсветка оставалась включённой навсегда — жалоба на «Удалить» в ТРЕКАХ.
+            System.ComponentModel.DependencyPropertyDescriptor
+                .FromProperty(IsMouseOverProperty, typeof(GlowButton))
+                .AddValueChanged(this, delegate { SetHover(IsMouseOver); });
         }
 
         public BtnKind Kind
@@ -209,23 +264,52 @@ namespace VtolQol.Ui
         // подсвеченной, состояние сверяется с реальным положением курсора.
         private bool hoverOn;
         private DispatcherTimer hoverTimer;
+        private Window hostWindow;
 
         // Служебно для --ui-probe: доказать, что подсветка не включается
         // без настоящего курсора над кнопкой.
         internal bool ProbeHoverActive { get { return hoverOn; } }
 
+        // Служебно для --ui-probe: включить/погасить подсветку напрямую (курсора
+        // над кнопкой в пробе нет) и тем самым проверить, что смена hover
+        // ДЕЙСТВИТЕЛЬНО вызывает перерисовку, а не только меняет поле.
+        internal void ProbeSetHover(bool on) { ApplyHover(on); }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint
+        {
+            public int X;
+            public int Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out NativePoint p);
+
+        // Реальное положение курсора на экране. Раньше здесь был
+        // Mouse.GetPosition(this): он тоже берётся из последнего сообщения мыши,
+        // а оно после быстрого ухода за пределы окна остаётся «внутри кнопки».
+        // В паре с таким же залипшим IsMouseOver сторож считал, что курсор всё
+        // ещё над кнопкой, и подсветка не гасла НИКОГДА — жалоба на
+        // «МЕНЕДЖЕР ЛИВРЕЙ» 02.12. GetCursorPos читает систему, а не кэш WPF.
         private bool CursorOver()
         {
             try
             {
-                Point p = Mouse.GetPosition(this);
-                return p.X >= 0 && p.Y >= 0 && p.X <= ActualWidth && p.Y <= ActualHeight;
+                if (!IsVisible || !IsEnabled || ActualWidth <= 0 || ActualHeight <= 0) return false;
+                NativePoint p;
+                if (!GetCursorPos(out p)) return false;
+                // PointToScreen возвращает физические пиксели экрана — та же
+                // система координат, что у GetCursorPos (важно при DPI ≠ 100%).
+                Point tl = PointToScreen(new Point(0, 0));
+                Point br = PointToScreen(new Point(ActualWidth, ActualHeight));
+                return p.X >= tl.X - 1 && p.X <= br.X + 1 && p.Y >= tl.Y - 1 && p.Y <= br.Y + 1;
             }
             catch { return false; }
         }
 
         private void ApplyHover(bool on)
         {
+            if (on && !IsEnabled) on = false;
             if (on == hoverOn)
             {
                 if (on) StartHoverWatch();
@@ -244,18 +328,63 @@ namespace VtolQol.Ui
             ApplyHover(on && CursorOver());
         }
 
+        // Пока поверх открыто «Менеджер ливрей» (или любое другое окно), main
+        // неактивен; подсветка под курсором должна погаснуть сразу, а не ждать,
+        // когда WPF соизволит обновить IsMouseOver.
+        private void HookHostWindow()
+        {
+            Window w = Window.GetWindow(this);
+            if (ReferenceEquals(w, hostWindow)) return;
+            if (hostWindow != null)
+            {
+                hostWindow.Deactivated -= OnHostDeactivated;
+                hostWindow.Activated -= OnHostActivated;
+            }
+            hostWindow = w;
+            if (hostWindow != null)
+            {
+                hostWindow.Deactivated += OnHostDeactivated;
+                hostWindow.Activated += OnHostActivated;
+            }
+        }
+
+        private void OnHostDeactivated(object sender, EventArgs e)
+        {
+            ApplyHover(false);
+        }
+
+        private void UnhookHostWindow()
+        {
+            if (hostWindow == null) return;
+            hostWindow.Deactivated -= OnHostDeactivated;
+            hostWindow.Activated -= OnHostActivated;
+            hostWindow = null;
+        }
+
+        // При возврате к окну подсветку надо пересчитать по фактическому
+        // курсору: IsMouseOver мог остаться true с момента клика, а курсор
+        // давно ушёл (или наоборот).
+        private void OnHostActivated(object sender, EventArgs e)
+        {
+            SetHover(IsMouseOver);
+        }
+
         private void StartHoverWatch()
         {
             if (hoverTimer == null)
             {
-                hoverTimer = new DispatcherTimer(DispatcherPriority.Background);
+                // Приоритет Input, а не Background: на Background-очереди тик
+                // голодал, пока окно активно перерисовывался (списки, таймер
+                // плеера), и сторож не успевал погасить подсветку — курсор уже
+                // ушёл, а кнопка оставалась «гореть».
+                hoverTimer = new DispatcherTimer(DispatcherPriority.Input);
                 hoverTimer.Interval = TimeSpan.FromMilliseconds(120);
                 hoverTimer.Tick += delegate
                 {
                     // MouseLeave мог не прийти (модальный диалог, окно стало
                     // неактивным, кнопка выключилась под курсором) — гасим
                     // подсветку сами, как только курсор вышел за кнопку.
-                    bool should = CursorOver() && IsMouseOver;
+                    bool should = IsVisible && IsEnabled && IsMouseOver && CursorOver();
                     if (should == hoverOn)
                     {
                         if (!should) StopHoverWatch();
@@ -280,11 +409,30 @@ namespace VtolQol.Ui
         private void OnEnabledChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
             if (!IsEnabled) ApplyHover(false);
-            else if (CursorOver()) ApplyHover(true);
+            else SetHover(IsMouseOver);
+            // Перерисовка обязательна ВСЕГДА, а не только при смене подсветки:
+            // цвет неактивной кнопки отличается от активной, а ApplyHover при
+            // неизменном hoverOn выходит молча — кнопка оставалась «активной»
+            // по цвету после выключения под курсором.
+            InvalidateVisual();
         }
 
         protected override void OnMouseDown(MouseButtonEventArgs e) { base.OnMouseDown(e); InvalidateVisual(); }
         protected override void OnMouseUp(MouseButtonEventArgs e) { base.OnMouseUp(e); InvalidateVisual(); }
+
+        // Смена фокуса не помечена AffectsRender (своя отрисовка), поэтому
+        // контур появлялся/исчезал только при случайной перерисовке.
+        protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
+        {
+            base.OnGotKeyboardFocus(e);
+            InvalidateVisual();
+        }
+
+        protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)
+        {
+            base.OnLostKeyboardFocus(e);
+            InvalidateVisual();
+        }
 
         protected override void OnRender(DrawingContext dc)
         {
@@ -306,8 +454,11 @@ namespace VtolQol.Ui
                     textColor = UiTheme.Text;
                     break;
                 case BtnKind.Danger:
-                    top = UiTheme.Blend(UiTheme.Danger, UiTheme.BgDeep, press ? 0.38 : 0.24);
-                    bottom = UiTheme.Blend(UiTheme.Danger, UiTheme.BgDeep, press ? 0.58 : 0.44);
+                    // hover у Danger обязан быть различим и ОБРАТИМ: раньше заливка
+                    // зависела только от нажатия, поэтому «подсветка загорелась и не
+                    // погасла» выглядела как залипший красный.
+                    top = UiTheme.Blend(UiTheme.Danger, UiTheme.BgDeep, press ? 0.38 : (hover ? 0.12 : 0.26));
+                    bottom = UiTheme.Blend(UiTheme.Danger, UiTheme.BgDeep, press ? 0.58 : (hover ? 0.32 : 0.46));
                     textColor = UiTheme.Text;
                     break;
                 case BtnKind.Quiet:
@@ -353,7 +504,9 @@ namespace VtolQol.Ui
             // Клавиатурный фокус: у пустого шаблона штатной рамки фокуса нет,
             // и при обходе Tab не видно, на какой кнопке стоит фокус. Рисуем
             // тонкий акцентный контур внутри плашки (Enter/Space работают и так).
-            if (IsKeyboardFocused)
+            // Только при вводе с клавиатуры: после клика мышью фокус тоже
+            // ставится, но контур не должен оставаться «выделением» навсегда.
+            if (IsKeyboardFocused && UiInputMode.KeyboardCues)
                 UiTheme.StrokeRound(dc, new Rect(3, 3, Math.Max(1, r.Width - 5), Math.Max(1, r.Height - 5)),
                     UiTheme.RSm - 1, UiTheme.P(UiTheme.Alpha(acc, 220), 1));
 
@@ -465,6 +618,26 @@ namespace VtolQol.Ui
             // отдельным опытом: Width=120 + MinWidth=140 → ActualWidth=140).
             // Широкая граница растянула бы чекбокс «нативные .vtr» в «Статистике»
             // (там Width=120) и сдвинула тулбар — визуальный вид галочки не меняем.
+            // Галочка рисуется в OnRender по IsChecked, но IsChecked НЕ помечен
+            // AffectsRender (у штатного CheckBox вид меняют триггеры шаблона, а
+            // шаблон здесь пустой). Без принудительной перерисовки первый клик
+            // менял состояние молча, и галка появлялась только когда что-то
+            // вызывало InvalidateVisual — обычно следующее наведение мыши.
+            System.ComponentModel.DependencyPropertyDescriptor
+                .FromProperty(IsCheckedProperty, typeof(ThemeCheck))
+                .AddValueChanged(this, delegate { InvalidateVisual(); });
+            System.ComponentModel.DependencyPropertyDescriptor
+                .FromProperty(IsMouseOverProperty, typeof(ThemeCheck))
+                .AddValueChanged(this, delegate
+                {
+                    // Поле hover синхронизируется с IsMouseOver, а не только с
+                    // OnMouseEnter/OnMouseLeave: routed-события теряются так же,
+                    // как и у кнопок, и рамка оставалась подсвеченной.
+                    hover = IsMouseOver;
+                    InvalidateVisual();
+                });
+            IsEnabledChanged += delegate { InvalidateVisual(); };
+
             MinWidth = 28;
             UiTheme.PaletteChanged += delegate { accent = UiTheme.Accent; InvalidateVisual(); };
         }
@@ -508,6 +681,12 @@ namespace VtolQol.Ui
             double w = ActualWidth, h = ActualHeight;
             if (w <= 0 || h <= 0) return;
             double dpi = UiTheme.Dpi(this);
+
+            // Прозрачная подложка на всю площадь: шаблон пустой, поэтому без неё
+            // WPF hit-test попадает только в нарисованные квадратик и подпись, а клик
+            // в зазоре между ними или в остатке ширины уходил родителю (тот же урок,
+            // что с таймлайном и SeekBar). Невидимая кисть участвует в hit-test.
+            dc.DrawRectangle(System.Windows.Media.Brushes.Transparent, null, new Rect(0, 0, w, h));
 
             Rect box = new Rect(0, Math.Max(0, (h - 18) / 2), 18, 18);
             bool on = IsChecked == true;
