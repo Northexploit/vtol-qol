@@ -1,6 +1,13 @@
-MIT License with Commons Clause
+MIT License with Commons Clause (Source-Available)
 
 Copyright (c) 2026 L. Shutze (North branch)
+
+DISCLAIMER & THIRD-PARTY ASSETS NOTICE:
+This License applies solely to the original source code and software components of "VTOL QoL" created by the Copyright Holder. "VTOL QoL" is an unofficial, fan-made utility and is not affiliated with, endorsed, or sponsored by Boundless Dynamics, LLC. All trademarks, game titles ("VTOL VR"), and any third-party game assets or 3D models referenced or used for preview purposes remain the exclusive intellectual property of Boundless Dynamics, LLC.
+
+---
+
+MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,6 +26,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
 ---
 
 Commons Clause License Condition v1.0
